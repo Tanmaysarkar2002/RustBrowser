@@ -19,6 +19,7 @@
 //! It is still the only crate allowed to depend on `cef` (ADR 0002).
 
 mod audio;
+mod history;
 mod snapshot;
 
 use audio::AudioTracker;
@@ -190,6 +191,8 @@ pub struct CefEngine {
     /// Tabs being discarded: their view waits here, still loaded, until the
     /// page's snapshot arrives.
     discarding: HashMap<TabId, Discarding>,
+    /// Back/forward history of tabs that were discarded (see history.rs).
+    saved_history: HashMap<TabId, history::SavedHistory>,
 }
 
 /// How long a page gets to hand over its snapshot. Past this the discard is
@@ -237,6 +240,7 @@ impl CefEngine {
             cdp_observers: HashMap::new(),
             audio: HashMap::new(),
             discarding: HashMap::new(),
+            saved_history: HashMap::new(),
         }
     }
 
@@ -345,6 +349,20 @@ impl CefEngine {
                             snap = pending;
                         }
                     }
+                    // Keep back/forward history around the page.
+                    if let Some((entries, current)) = d
+                        .view
+                        .browser()
+                        .and_then(|b| b.host())
+                        .and_then(|h| live_history(&h))
+                    {
+                        let prev = self.saved_history.remove(&tab);
+                        if let Some(saved) =
+                            history::SavedHistory::capture(prev.as_ref(), &entries, current)
+                        {
+                            self.saved_history.insert(tab, saved);
+                        }
+                    }
                     debug!(%tab, fields = snap.fields, "snapshot taken; discarding");
                     events.push(EngineEvent::Snapshot {
                         tab,
@@ -434,11 +452,80 @@ impl CefEngine {
         self.shared.blocked_count(tab)
     }
 
-    /// (can go back, can go forward) for a loaded tab.
+    /// (can go back, can go forward) for a loaded tab, counting history
+    /// saved when it was discarded.
     pub fn history_state(&self, tab: TabId) -> (bool, bool) {
-        self.browser(tab)
-            .map(|b| (b.can_go_back() != 0, b.can_go_forward() != 0))
-            .unwrap_or((false, false))
+        let Ok(browser) = self.browser(tab) else {
+            return (false, false);
+        };
+        let (back, forward) = (browser.can_go_back() != 0, browser.can_go_forward() != 0);
+        match self.saved_history.get(&tab) {
+            None => (back, forward),
+            Some(saved) => {
+                let live = browser
+                    .host()
+                    .and_then(|h| live_history(&h))
+                    .map_or(1, |(entries, _)| entries.len());
+                (back || saved.can_back(), forward || saved.can_forward(live))
+            }
+        }
+    }
+
+    /// Back or forward, past the ends of Chromium's history if the tab has
+    /// history saved from a discard.
+    fn go(&mut self, tab: TabId, back: bool) -> Result<(), EngineError> {
+        let browser = self.browser(tab)?;
+        let native = if back {
+            browser.can_go_back()
+        } else {
+            browser.can_go_forward()
+        };
+        if native != 0 || !self.saved_history.contains_key(&tab) {
+            if back {
+                browser.go_back();
+            } else {
+                browser.go_forward();
+            }
+            return Ok(());
+        }
+        let host = browser.host().ok_or(EngineError::NoView(tab))?;
+        let Some((entries, current)) = live_history(&host) else {
+            return Ok(());
+        };
+        let Some(saved) = self.saved_history.get_mut(&tab) else {
+            return Ok(());
+        };
+        let step = if back {
+            saved.step_back(&entries, current)
+        } else {
+            saved.step_forward(&entries)
+        };
+        if saved.is_empty() {
+            self.saved_history.remove(&tab);
+        }
+        let Some(step) = step else { return Ok(()) };
+        if step.reset {
+            // Handled in the browser process, before the page runs the
+            // replace below; the dropped entries are in the saved lists now.
+            self.cdp(tab, "Page.resetNavigationHistory", serde_json::json!({}))?;
+        }
+        let frame = browser.main_frame().ok_or(EngineError::NoView(tab))?;
+        let here = CefString::from(&frame.url()).to_string();
+        if here.starts_with("http://")
+            || here.starts_with("https://")
+            || here.starts_with("file://")
+        {
+            // Replace, so Chromium keeps a single entry. The URL goes in as a
+            // JSON string literal.
+            let literal = serde_json::to_string(&step.target).unwrap_or_default();
+            let js = format!("location.replace({literal});");
+            frame.execute_java_script(Some(&CefString::from(js.as_str())), None, 0);
+        } else {
+            // An error page runs no script: load instead (one extra entry).
+            frame.load_url(Some(&CefString::from(step.target.as_str())));
+        }
+        debug!(%tab, back, "history step past Chromium's entries");
+        Ok(())
     }
 
     pub fn view_count(&self) -> usize {
@@ -722,10 +809,13 @@ impl Engine for CefEngine {
                 // Applied by `TabLoad` when the page has loaded.
                 self.shared.restores().insert(tab, snapshot);
             }
-            Command::Close { tab } => self.remove_view(tab)?,
+            Command::Close { tab } => {
+                self.saved_history.remove(&tab);
+                self.remove_view(tab)?
+            }
             Command::Reload { tab } => self.browser(tab)?.reload(),
-            Command::GoBack { tab } => self.browser(tab)?.go_back(),
-            Command::GoForward { tab } => self.browser(tab)?.go_forward(),
+            Command::GoBack { tab } => self.go(tab, true)?,
+            Command::GoForward { tab } => self.go(tab, false)?,
         }
         Ok(())
     }
@@ -1273,6 +1363,36 @@ wrap_keyboard_handler! {
                 }
                 None => 0,
             }
+        }
+    }
+}
+
+/// Chromium's history for a browser: its entries' URLs and the current
+/// index. CEF calls the visitor synchronously on the UI thread.
+fn live_history(host: &BrowserHost) -> Option<(Vec<String>, usize)> {
+    let out = Arc::new(Mutex::new((Vec::new(), None)));
+    let mut visitor = HistoryVisitor::new(out.clone());
+    host.navigation_entries(Some(&mut visitor), 0);
+    let (entries, current) = std::mem::take(&mut *out.lock().unwrap_or_else(|e| e.into_inner()));
+    Some((entries, current?))
+}
+
+type VisitedHistory = (Vec<String>, Option<usize>);
+
+wrap_navigation_entry_visitor! {
+    struct HistoryVisitor {
+        out: Arc<Mutex<VisitedHistory>>,
+    }
+
+    impl NavigationEntryVisitor {
+        fn visit(&self, entry: Option<&mut NavigationEntry>, current: i32, index: i32, _total: i32) -> i32 {
+            let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+            let url = entry.map(|e| CefString::from(&e.url()).to_string()).unwrap_or_default();
+            if current != 0 {
+                out.1 = usize::try_from(index).ok();
+            }
+            out.0.push(url);
+            1
         }
     }
 }

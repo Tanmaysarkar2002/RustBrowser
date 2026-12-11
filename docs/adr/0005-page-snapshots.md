@@ -37,7 +37,7 @@ ADR 0004 promised that suspended tabs never lose the user's work. That promise n
 
 ## Consequences
 - Discarding a tab now takes up to one tick longer: the view is parked until the snapshot arrives.
-- Back/forward history is still lost on discard, until patch P1.
+- Back/forward history is kept by the engine as URLs around the page (ADR 0008), until patch P1 restores real entries.
 - Not covered yet:
   - cross-origin iframes (embedded forms from another site);
   - editors that draw text themselves instead of using `contenteditable` (Google Docs uses a canvas), and editors in iframes built with `document.write` (no new document for the watcher);

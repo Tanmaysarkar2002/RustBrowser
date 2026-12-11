@@ -19,7 +19,7 @@ Today a session is small: a few hundred bytes per tab, under 100 KB for a few hu
 
 ## What is not in the session
 - **Form snapshots** (ADR 0005). They stay in memory until there is encrypted storage.
-- **Back/forward history.** CEF does not expose it to restore it (patch P1).
+- **Back/forward history.** CEF does not expose a way to restore it (patch P1). Across discards, the engine keeps it in memory (ADR 0008).
 - **Lifecycle states and page signals.** They describe a running page.
 
 ## Alternatives considered

@@ -10,7 +10,7 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 > - a URL bar, and a Ctrl+K command bar that searches open tabs, opens addresses and runs commands;
 > - docked DevTools;
 > - ad blocking;
-> - tab freezing and discarding, where a discarded tab keeps its form fields and scroll position ([ADR 0005](docs/adr/0005-page-snapshots.md)).
+> - tab freezing and discarding, where a discarded tab keeps its form fields, rich-text editors, scroll position ([ADR 0005](docs/adr/0005-page-snapshots.md)) and back/forward history ([ADR 0008](docs/adr/0008-saved-history.md)).
 >
 > Windows/macOS packaging is next. See [S1](docs/spikes/S1-cef-shell.md) and [S2](docs/spikes/S2-lifecycle.md).
 
