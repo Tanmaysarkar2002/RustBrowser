@@ -580,16 +580,8 @@ impl Shell {
                         self.handle(s);
                         Ok(())
                     }
-                    (None, Cmd::Back, Some(tab)) => self
-                        .browser
-                        .engine_mut()
-                        .execute(Command::GoBack { tab })
-                        .map_err(|e| e.to_string()),
-                    (None, Cmd::Forward, Some(tab)) => self
-                        .browser
-                        .engine_mut()
-                        .execute(Command::GoForward { tab })
-                        .map_err(|e| e.to_string()),
+                    (None, Cmd::Back, Some(tab)) => self.history(tab, true),
+                    (None, Cmd::Forward, Some(tab)) => self.history(tab, false),
                     (None, Cmd::TogglePin, Some(tab)) => {
                         let pinned = self.browser.tabs().tab(tab).is_ok_and(|t| t.pinned);
                         self.browser
@@ -670,6 +662,8 @@ impl Shell {
                 id: w.id.0,
                 name: w.name.clone(),
                 tabs: w.order.len(),
+                color: w.color,
+                icon: w.icon.clone(),
             })
             .collect();
         // Memory is shared by all workspaces, so count every tab.
@@ -766,17 +760,7 @@ impl Shell {
                 (None, _) => Ok(()),
             },
             UiCommand::Back | UiCommand::Forward => match self.active() {
-                Some(id) => {
-                    let cmd = if command == UiCommand::Back {
-                        Command::GoBack { tab: id }
-                    } else {
-                        Command::GoForward { tab: id }
-                    };
-                    self.browser
-                        .engine_mut()
-                        .execute(cmd)
-                        .map_err(|e| e.to_string())
-                }
+                Some(id) => self.history(id, command == UiCommand::Back),
                 None => Ok(()),
             },
             UiCommand::Reload => {
@@ -839,6 +823,19 @@ impl Shell {
                         .map_err(|e| e.to_string())
                 }
             }
+            UiCommand::WorkspaceStyle {
+                workspace,
+                color,
+                icon,
+            } => self
+                .browser
+                .tabs_mut()
+                .set_workspace_style(
+                    WorkspaceId(workspace),
+                    color.filter(|c| *c < ui::GROUP_COLORS),
+                    icon.as_deref().and_then(ui::clean_icon),
+                )
+                .map_err(|e| e.to_string()),
             UiCommand::DeleteWorkspace { workspace } => {
                 self.delete_workspace(WorkspaceId(workspace))
             }
@@ -895,6 +892,19 @@ impl Shell {
         }
         self.browser.pump_events(now);
         self.refresh();
+    }
+
+    /// Go back or forward in a tab's history.
+    fn history(&mut self, tab: rb_core::TabId, back: bool) -> Result<(), String> {
+        let cmd = if back {
+            Command::GoBack { tab }
+        } else {
+            Command::GoForward { tab }
+        };
+        self.browser
+            .engine_mut()
+            .execute(cmd)
+            .map_err(|e| e.to_string())
     }
 
     /// Show workspace `to`. An empty workspace gets a new tab.
@@ -1049,6 +1059,36 @@ impl Shell {
                     .map_err(Into::into),
                 None => Ok(()),
             },
+            Shortcut::MoveTabUp | Shortcut::MoveTabDown => match self.active() {
+                Some(id) => self
+                    .browser
+                    .tabs_mut()
+                    .move_step(id, shortcut == Shortcut::MoveTabDown)
+                    .map_err(Into::into),
+                None => Ok(()),
+            },
+            Shortcut::Workspace(n) => {
+                let ids: Vec<WorkspaceId> =
+                    self.browser.tabs().workspaces().map(|w| w.id).collect();
+                let target = match n {
+                    Some(n) => ids.get(usize::from(n)).copied(),
+                    None => ids.last().copied(),
+                };
+                if let Some(to) = target.filter(|to| *to != self.workspace) {
+                    if let Err(e) = self.switch_workspace(to) {
+                        warn!(error = %e, "switch workspace failed");
+                    }
+                }
+                Ok(())
+            }
+            Shortcut::Back | Shortcut::Forward => {
+                if let Some(id) = self.active() {
+                    if let Err(e) = self.history(id, shortcut == Shortcut::Back) {
+                        warn!(error = %e, "history failed");
+                    }
+                }
+                Ok(())
+            }
             Shortcut::FocusAddress => {
                 View::from(&self.toolbar).request_focus();
                 if let Some(frame) = self.toolbar.browser().and_then(|b| b.main_frame()) {

@@ -47,6 +47,10 @@ pub struct SavedWorkspace {
     pub groups: Vec<SavedGroup>,
     /// In display order (pinned tabs first).
     pub tabs: Vec<SavedTab>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103,6 +107,8 @@ pub fn capture(store: &TabStore, current: WorkspaceId) -> Session {
                 .map(|it| it.collect::<Vec<_>>())
                 .unwrap_or_default();
             SavedWorkspace {
+                color: ws.color,
+                icon: ws.icon.clone(),
                 name: ws.name.clone(),
                 active: ws.active.and_then(|a| tabs.iter().position(|t| t.id == a)),
                 groups,
@@ -151,6 +157,7 @@ pub fn restore(session: &Session, now: Millis) -> Restored {
     let mut active = None;
     for (wi, saved) in session.workspaces.iter().enumerate() {
         let ws = store.add_workspace(saved.name.clone());
+        let _ = store.set_workspace_style(ws, saved.color, saved.icon.clone());
         let groups: Vec<_> = saved
             .groups
             .iter()

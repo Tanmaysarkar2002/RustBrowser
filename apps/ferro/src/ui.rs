@@ -48,12 +48,31 @@ pub struct UiWorkspace {
     pub id: u64,
     pub name: String,
     pub tabs: usize,
+    /// Index into the page's colours; `None` is the default accent.
+    pub color: Option<u8>,
+    /// A short symbol (usually an emoji); `None` shows the name's initial.
+    pub icon: Option<String>,
 }
 
 /// How many group colours the UI pages define.
 pub const GROUP_COLORS: u8 = 8;
 /// Longest group or workspace name kept.
 pub const MAX_NAME_CHARS: usize = 40;
+
+/// Longest workspace icon kept, in bytes: room for one emoji sequence.
+pub const MAX_ICON_BYTES: usize = 16;
+
+/// A workspace icon from the page: one short symbol with no spaces or
+/// markup characters. Anything else means "no icon".
+pub fn clean_icon(icon: &str) -> Option<String> {
+    let ok = !icon.is_empty()
+        && icon.len() <= MAX_ICON_BYTES
+        && icon.chars().count() <= 8
+        && !icon
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "<>&\"'`\\".contains(c));
+    ok.then(|| icon.to_owned())
+}
 
 /// A user-typed name: one line, trimmed, at most `MAX_NAME_CHARS`.
 pub fn clean_name(name: &str) -> String {
@@ -150,6 +169,12 @@ pub enum UiCommand {
     RenameWorkspace {
         workspace: u64,
         name: String,
+    },
+    /// Set a workspace's colour and icon (`None` restores the default).
+    WorkspaceStyle {
+        workspace: u64,
+        color: Option<u8>,
+        icon: Option<String>,
     },
     /// Delete a workspace and close its tabs (the page asks first).
     DeleteWorkspace {
@@ -355,6 +380,15 @@ mod tests {
             }
         );
         assert!(parse_command(r#"{"cmd":"group_color","group":1,"color":300}"#).is_err());
+        assert_eq!(
+            parse_command(r#"{"cmd":"workspace_style","workspace":2,"color":3,"icon":"📚"}"#)
+                .unwrap(),
+            UiCommand::WorkspaceStyle {
+                workspace: 2,
+                color: Some(3),
+                icon: Some("📚".into())
+            }
+        );
         assert!(parse_command(r#"{"cmd":"rm_rf"}"#).is_err());
         assert!(parse_command("not json").is_err());
     }
@@ -447,6 +481,8 @@ mod tests {
                 id: 1,
                 name: "Main".into(),
                 tabs: 1,
+                color: None,
+                icon: None,
             }],
             memory: UiMemory {
                 bytes: None,
@@ -461,5 +497,18 @@ mod tests {
         assert!(json.contains(r#""state":"active""#));
         // Titles are page-controlled; the page renders them with textContent.
         assert!(json.contains(r#""title":"</script><b>""#));
+    }
+
+    #[test]
+    fn icons_are_short_symbols() {
+        assert_eq!(clean_icon("💼").as_deref(), Some("💼"));
+        assert_eq!(clean_icon("👩‍💻").as_deref(), Some("👩‍💻"), "ZWJ sequence");
+        assert_eq!(clean_icon("W").as_deref(), Some("W"));
+        assert_eq!(clean_icon(""), None);
+        assert_eq!(clean_icon("a b"), None);
+        assert_eq!(clean_icon("<b>"), None);
+        assert_eq!(clean_icon("\n"), None);
+        assert_eq!(clean_icon("abcdefghi"), None);
+        assert_eq!(clean_icon(&"💼".repeat(5)), None, "over 16 bytes");
     }
 }

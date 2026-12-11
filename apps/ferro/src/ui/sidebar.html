@@ -64,6 +64,7 @@
   .space .mark { flex: none; width: 18px; height: 18px; border-radius: 5px; color: #fff; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
   .space .name { display: none; font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .space.current .name { display: block; }
+  .space .mark.symbol { font-size: 12px; font-weight: 400; line-height: 1; }
   .space.drop { box-shadow: inset 0 0 0 2px var(--accent); }
   .add-space { width: 30px; height: 30px; }
 
@@ -104,6 +105,10 @@
   .menu .swatch { width: 18px; height: 18px; padding: 0; border-radius: 50%; flex: none; }
   .menu .swatch.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--ink-2); }
   .menu .swatch:hover, .menu .swatch:focus-visible { background-image: none; outline: none; box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--accent); }
+  .menu .icons { display: grid; grid-template-columns: repeat(7, 26px); gap: 2px; padding: 2px 8px 6px; }
+  .menu .icons button { width: 26px; height: 26px; padding: 0; justify-content: center; font-size: 14px; border-radius: 6px; }
+  .menu .icons button.on { box-shadow: inset 0 0 0 1.5px var(--ink-2); }
+  .menu .icons .letter { font-size: 12px; font-weight: 700; color: var(--ink-2); }
   .menu .dot-icon { width: 10px; height: 10px; border-radius: 3.5px; margin: 0 2px; flex: none; }
   .menu .danger { color: #B42318; }
   .menu .danger svg { color: #B42318; }
@@ -176,7 +181,14 @@
     ['Grey', '#8A8780'], ['Blue', '#3B6FD8'], ['Red', '#D2453C'], ['Amber', '#C98A12'],
     ['Green', '#2F9A5B'], ['Pink', '#C9457E'], ['Purple', '#7B52C7'], ['Teal', '#1C8C8C'],
   ];
-  const SPACE_COLORS = ['#3B5BDB', '#2F9A5B', '#C9457E', '#C98A12', '#7B52C7', '#1C8C8C', '#D2453C', '#5F5E5A'];
+  // Workspace colours, by the index the core stores; unset ones go in turn.
+  const SPACE_COLORS = [
+    ['Indigo', '#3B5BDB'], ['Green', '#2F9A5B'], ['Pink', '#C9457E'], ['Amber', '#C98A12'],
+    ['Purple', '#7B52C7'], ['Teal', '#1C8C8C'], ['Red', '#D2453C'], ['Graphite', '#5F5E5A'],
+  ];
+  // Workspace icons offered in its menu (the core takes any short symbol).
+  const SPACE_ICONS = ['🏠', '💼', '✈️', '📚', '🎨', '🛒', '🎮', '🎵', '💡', '🧪', '⭐', '❤️'];
+  const spaceColor = (w, i) => (w.color != null && w.color < SPACE_COLORS.length) ? w.color : i % SPACE_COLORS.length;
   const svgNS = 'http://www.w3.org/2000/svg';
   const SVG_ATTRS = 'aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
 
@@ -342,8 +354,9 @@
       b.title = `${w.name} (${w.tabs} tab${w.tabs === 1 ? '' : 's'})` + (current ? '\nDouble-click to rename' : '');
       const mark = document.createElement('span');
       mark.className = 'mark';
-      mark.style.background = SPACE_COLORS[i % SPACE_COLORS.length];
-      mark.textContent = initial(w.name);
+      mark.style.background = SPACE_COLORS[spaceColor(w, i)][1];
+      if (w.icon) mark.classList.add('symbol');
+      mark.textContent = w.icon || initial(w.name);
       mark.setAttribute('aria-hidden', 'true');
       const name = document.createElement('span');
       name.className = 'name';
@@ -523,7 +536,8 @@
     menuReturn = null;
   }
 
-  // items: null (separator), {note}, {swatches, group}, or {icon|dot, label, msg|run, danger}.
+  // items: null (separator), {note}, {swatches, on, label, pick}, {icons, on, letter, pick},
+  // or {icon|dot, label, msg|run, danger}.
   function showMenu(items, x, y, from) {
     menuReturn = from || document.activeElement;
     menu.replaceChildren(...items.map((item) => {
@@ -538,19 +552,38 @@
         const row = document.createElement('div');
         row.className = 'swatches';
         row.setAttribute('role', 'group');
-        row.setAttribute('aria-label', 'Group colour');
-        GROUP_COLORS.forEach(([name, color], i) => {
+        row.setAttribute('aria-label', item.label);
+        item.swatches.forEach(([name, color], i) => {
           const b = document.createElement('button');
-          b.className = 'swatch' + (item.group.color === i ? ' on' : '');
+          b.className = 'swatch' + (item.on === i ? ' on' : '');
           b.style.background = color;
           b.setAttribute('role', 'menuitemradio');
-          b.setAttribute('aria-checked', String(item.group.color === i));
+          b.setAttribute('aria-checked', String(item.on === i));
           b.setAttribute('aria-label', name);
           b.title = name;
-          b.addEventListener('click', () => { hideMenu(); send({ cmd: 'group_color', group: item.group.id, color: i }); });
+          b.addEventListener('click', () => { hideMenu(); item.pick(i); });
           row.append(b);
         });
         return row;
+      }
+      if (item.icons) {
+        const grid = document.createElement('div');
+        grid.className = 'icons';
+        grid.setAttribute('role', 'group');
+        grid.setAttribute('aria-label', 'Icon');
+        for (const sym of [null, ...item.icons]) {
+          const b = document.createElement('button');
+          const on = (item.on || null) === sym;
+          b.className = (sym ? '' : 'letter') + (on ? ' on' : '');
+          b.textContent = sym || item.letter;
+          b.setAttribute('role', 'menuitemradio');
+          b.setAttribute('aria-checked', String(on));
+          b.setAttribute('aria-label', sym ? 'Icon ' + sym : 'First letter');
+          b.title = sym ? sym : 'First letter of the name';
+          b.addEventListener('click', () => { hideMenu(); item.pick(sym); });
+          grid.append(b);
+        }
+        return grid;
       }
       const b = document.createElement('button');
       b.setAttribute('role', 'menuitem');
@@ -608,7 +641,7 @@
     const n = state.tabs.filter((t) => t.group === id).length;
     showMenu([
       { icon: 'rename', label: g.name ? 'Rename group' : 'Name group', run: () => renameGroup(id) },
-      { swatches: true, group: g },
+      { swatches: GROUP_COLORS, on: g.color, label: 'Group colour', pick: (i) => send({ cmd: 'group_color', group: id, color: i }) },
       null,
       { icon: g.collapsed ? 'expand' : 'collapse', label: g.collapsed ? 'Expand' : 'Collapse', msg: { cmd: 'collapse_group', group: id, collapsed: !g.collapsed } },
       { icon: 'ungroup', label: 'Ungroup', msg: { cmd: 'ungroup', group: id } },
@@ -621,7 +654,12 @@
     const w = state && state.workspaces.find((x) => x.id === id);
     if (!w) return;
     const last = state.workspaces.length === 1;
+    const color = spaceColor(w, state.workspaces.indexOf(w));
+    const style = (c, icon) => send({ cmd: 'workspace_style', workspace: id, color: c, icon });
     const items = [
+      { swatches: SPACE_COLORS, on: color, label: 'Workspace colour', pick: (i) => style(i, w.icon || null) },
+      { icons: SPACE_ICONS, on: w.icon, letter: initial(w.name), pick: (sym) => style(color, sym) },
+      null,
       { icon: 'rename', label: 'Rename workspace', run: () => {
         if (id === state.workspace) renameSpace();
         else { send({ cmd: 'switch_workspace', workspace: id }); pendingRenameSpace = id; }

@@ -80,6 +80,13 @@ pub struct Workspace {
     /// Display order of the workspace's tabs.
     pub order: Vec<TabId>,
     pub active: Option<TabId>,
+    /// Chosen by the user: a palette index (like group colours) and a short
+    /// icon (an emoji). `None`: picked from the workspace's position / its
+    /// initial.
+    #[serde(default)]
+    pub color: Option<u8>,
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// What changed when a tab was activated.
@@ -115,9 +122,110 @@ impl TabStore {
                 name: name.into(),
                 order: Vec::new(),
                 active: None,
+                color: None,
+                icon: None,
             },
         );
         id
+    }
+
+    pub fn set_workspace_style(
+        &mut self,
+        id: WorkspaceId,
+        color: Option<u8>,
+        icon: Option<String>,
+    ) -> Result<(), TabError> {
+        let ws = self
+            .workspaces
+            .get_mut(&id)
+            .ok_or(TabError::UnknownWorkspace(id))?;
+        ws.color = color;
+        ws.icon = icon;
+        Ok(())
+    }
+
+    /// Move a tab one step up (`down == false`) or down in its list, as the
+    /// keyboard does. Pinned tabs move within the pinned tabs. In the list, a
+    /// step across a group's edge enters or leaves the group before it moves
+    /// past it, so every position is reachable.
+    pub fn move_step(&mut self, id: TabId, down: bool) -> Result<(), TabError> {
+        let tab = self.tab(id)?;
+        let (workspace, group, pinned) = (tab.workspace, tab.group, tab.pinned);
+        let order = self.workspace(workspace)?.order.clone();
+        let list: Vec<TabId> = order
+            .iter()
+            .copied()
+            .filter(|t| self.tabs[t].pinned == pinned)
+            .collect();
+        let pos = list
+            .iter()
+            .position(|t| *t == id)
+            .expect("tab is in its list");
+        if pinned {
+            let target = if down { pos + 1 } else { pos.wrapping_sub(1) };
+            if target < list.len() {
+                let index = order
+                    .iter()
+                    .position(|t| *t == list[target])
+                    .expect("listed");
+                return self.move_tab(id, index);
+            }
+            return Ok(());
+        }
+        let neighbour = if down {
+            list.get(pos + 1)
+        } else {
+            pos.checked_sub(1).map(|p| &list[p])
+        };
+        let next_group = neighbour.map(|n| self.tabs[n].group);
+        match (group, next_group) {
+            // At the edge of the list.
+            (_, None) => {
+                if let Some(g) = group {
+                    // Leave the group: it stays where it is, outside.
+                    let before = if down {
+                        None
+                    } else {
+                        self.first_other(g, id)?.or(list.get(pos + 1).copied())
+                    };
+                    self.move_tab_before(id, before, None)?;
+                }
+                Ok(())
+            }
+            // Past a member of the same group, or between ungrouped tabs.
+            (g, Some(ng)) if g == ng => {
+                let n = *neighbour.expect("checked");
+                let before = if down {
+                    list.get(pos + 2).copied()
+                } else {
+                    Some(n)
+                };
+                self.move_tab_before(id, before, g)
+            }
+            // At the edge of its group: step out, staying in place.
+            (Some(g), _) => {
+                let members = self.group_tabs(g)?;
+                let before = if down {
+                    // Just after the group.
+                    let last = *members.last().expect("tab is a member");
+                    let i = list.iter().position(|t| *t == last).expect("listed");
+                    list.get(i + 1).copied()
+                } else {
+                    self.first_other(g, id)?.or(list.get(pos + 1).copied())
+                };
+                self.move_tab_before(id, before, None)
+            }
+            // Ungrouped, next to a group: step into it, staying in place.
+            (None, Some(Some(ng))) => {
+                let before = if down {
+                    neighbour.copied()
+                } else {
+                    list.get(pos + 1).copied()
+                };
+                self.move_tab_before(id, before, Some(ng))
+            }
+            (None, Some(None)) => unreachable!("covered by the equal case"),
+        }
     }
 
     pub fn add_group(
@@ -404,6 +512,11 @@ impl TabStore {
         self.normalize(workspace);
         self.drop_if_empty(old);
         Ok(())
+    }
+
+    /// The group's first tab other than `id`.
+    fn first_other(&self, group: GroupId, id: TabId) -> Result<Option<TabId>, TabError> {
+        Ok(self.group_tabs(group)?.into_iter().find(|t| *t != id))
     }
 
     /// A group goes away with its last tab.
@@ -766,6 +879,65 @@ mod tests {
         assert!(s.tab(a).is_err());
         assert!(s.group(g).is_err(), "its groups go too");
         assert_eq!(s.remove_workspace(work), Err(TabError::LastWorkspace));
+    }
+
+    #[test]
+    fn keyboard_steps_reach_every_position() {
+        let (mut s, ws) = store();
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|u| s.open(ws, u, None, Millis::ZERO).unwrap());
+        let g = s.add_group(ws, "G", 0).unwrap();
+        s.set_group(b, Some(g)).unwrap();
+        s.set_group(c, Some(g)).unwrap();
+        // a [b c] d: a steps down into the group, then past b, c, out, past d.
+        s.move_step(a, true).unwrap();
+        assert_eq!(
+            (order(&s, ws), s.tab(a).unwrap().group),
+            (vec![a, b, c, d], Some(g))
+        );
+        s.move_step(a, true).unwrap();
+        assert_eq!(order(&s, ws), vec![b, a, c, d]);
+        s.move_step(a, true).unwrap();
+        assert_eq!(order(&s, ws), vec![b, c, a, d]);
+        s.move_step(a, true).unwrap();
+        assert_eq!(
+            (order(&s, ws), s.tab(a).unwrap().group),
+            (vec![b, c, a, d], None)
+        );
+        s.move_step(a, true).unwrap();
+        assert_eq!(order(&s, ws), vec![b, c, d, a]);
+        s.move_step(a, true).unwrap();
+        assert_eq!(order(&s, ws), vec![b, c, d, a], "already last");
+        // And back up: past d, into the group at its end, ... out at the top.
+        for _ in 0..5 {
+            s.move_step(a, false).unwrap();
+        }
+        assert_eq!(
+            (order(&s, ws), s.tab(a).unwrap().group),
+            (vec![a, b, c, d], None)
+        );
+        // The first tab of a group steps up out of it.
+        s.move_step(b, false).unwrap();
+        assert_eq!(
+            (order(&s, ws), s.tab(b).unwrap().group),
+            (vec![a, b, c, d], None)
+        );
+        // A group's only tab leaves it in place, and the group goes away.
+        let solo = s.add_group(ws, "Solo", 3).unwrap();
+        s.set_group(a, Some(solo)).unwrap();
+        s.move_step(a, false).unwrap();
+        assert_eq!(
+            (order(&s, ws), s.tab(a).unwrap().group),
+            (vec![a, b, c, d], None)
+        );
+        assert!(s.group(solo).is_err());
+        // Pinned tabs move among themselves.
+        s.set_pinned(d, true).unwrap();
+        s.set_pinned(c, true).unwrap();
+        assert_eq!(order(&s, ws), vec![d, c, a, b]);
+        s.move_step(c, false).unwrap();
+        assert_eq!(order(&s, ws), vec![c, d, a, b]);
+        s.move_step(d, true).unwrap();
+        assert_eq!(order(&s, ws), vec![c, d, a, b], "stays among the pinned");
     }
 
     #[test]

@@ -46,7 +46,10 @@ The sidebar lists every tab of the current workspace. With dozens of tabs the li
   - arrows move through tabs and group headers;
   - Enter or Left/Right collapse a group;
   - F2 renames;
-  - Shift+F10 opens the menu on the focused item.
+  - Shift+F10 opens the menu on the focused item;
+  - Ctrl+Shift+PageUp/PageDown move the active tab one step. Pinned tabs move among the pinned tabs. In the list, a step across a group's edge first enters or leaves the group, so every position can be reached;
+  - Ctrl+1 to Ctrl+8 switch to that workspace, and Ctrl+9 to the last one. Ctrl+Alt is left alone, because it is AltGr on many keyboards.
+- **Workspace colour and icon:** the workspace menu has 8 colours and 12 emoji, plus "first letter". Both are saved in the session file as optional fields, so older files still load. The core accepts any icon of at most 16 bytes with no spaces or markup characters (`ui::clean_icon`), and a colour index below 8.
 
 ## Alternatives considered
 - **A tree (groups as containers, each with its own tab list).** It is more general, but every operation (cycle tabs, close, restore, the lifecycle planner) would have to walk a tree, and the session format would change. One flat order with the run rule gives the same UI.
@@ -61,8 +64,9 @@ The sidebar lists every tab of the current workspace. With dozens of tabs the li
   - DevTools of a tab hides with its workspace and comes back with it;
   - deleting a workspace closes its pages, and memory drops.
 - Tests:
-  - `rb-tabs`: order invariant, membership rules, drag cases, workspace moves and removal;
+  - `rb-tabs`: order invariant, membership rules, drag cases, keyboard steps reaching every position, workspace moves and removal;
   - `rb-browser`: switching hides and shows the right views without reloading, other workspaces still freeze, removal closes views, closing a group;
-  - `ferro`: command parsing, name cleaning, command bar entries;
-  - the sidebar page (`apps/ferro/ui-tests/sidebar.js`): 21 checks in headless Chromium, covering rendering, menus, renaming and drag and drop.
-- Open: a keyboard way to reorder tabs (today only drag), and per-workspace colours or icons chosen by the user.
+  - `ferro`: command parsing, name and icon cleaning, command bar entries;
+  - `rb-engine-cef`: the shortcut table, including AltGr;
+  - the sidebar page (`apps/ferro/ui-tests/sidebar.js`): 27 checks in headless Chromium, covering rendering, menus, renaming, drag and drop, and workspace colours and icons.
+- Also verified live: Ctrl+Shift+PageDown, Ctrl+1/Ctrl+2, and a workspace colour and icon picked from the menu surviving a restart.

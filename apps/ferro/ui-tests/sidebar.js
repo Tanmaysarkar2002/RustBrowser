@@ -85,6 +85,21 @@ const state = (o = {}) => ({
   check('rename field for new workspace', await p.locator('#space-name input.rename').count() === 1);
   await p.keyboard.type('Travel'); await p.keyboard.press('Enter');
   check('workspace rename msg', last() === JSON.stringify({ cmd: 'rename_workspace', workspace: 102, name: 'Travel' }));
+  // Workspace colour and icon
+  await p.evaluate((s) => rb.render(s), state());
+  await p.click('.space[data-space="101"]', { button: 'right' });
+  check('workspace colour marks default', await p.locator('#menu .swatch.on').getAttribute('aria-label') === 'Green');
+  await p.click('#menu .swatch[aria-label="Purple"]');
+  check('workspace colour msg', last() === JSON.stringify({ cmd: 'workspace_style', workspace: 101, color: 4, icon: null }));
+  await p.click('.space[data-space="101"]', { button: 'right' });
+  await p.click('#menu .icons button[aria-label="Icon 📚"]');
+  check('workspace icon msg', last() === JSON.stringify({ cmd: 'workspace_style', workspace: 101, color: 1, icon: '📚' }));
+  await p.evaluate((s) => rb.render(s), state({ workspaces: [{ id: 100, name: 'Main', tabs: 6 }, { id: 101, name: 'Work', tabs: 3, color: 4, icon: '📚' }] }));
+  check('chip shows icon', await p.locator('.space[data-space="101"] .mark').textContent() === '📚');
+  check('chip uses colour', await p.locator('.space[data-space="101"] .mark').evaluate((e) => getComputedStyle(e).backgroundColor) === 'rgb(123, 82, 199)');
+  await p.click('.space[data-space="101"]', { button: 'right' });
+  await p.click('#menu .icons button.letter');
+  check('icon back to letter', last() === JSON.stringify({ cmd: 'workspace_style', workspace: 101, color: 4, icon: null }));
   // Keyboard: group header Enter toggles
   await p.evaluate((s) => rb.render(s), state());
   await p.focus('.tab[data-id="2"]');

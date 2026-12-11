@@ -35,6 +35,7 @@ use tracing::{debug, warn};
 /// `cef_event_flags_t` bits (stable across CEF versions).
 const EVENTFLAG_SHIFT_DOWN: u32 = 1 << 1;
 const EVENTFLAG_CONTROL_DOWN: u32 = 1 << 2;
+const EVENTFLAG_ALT_DOWN: u32 = 1 << 3;
 
 /// Browser-level keyboard shortcuts. A stand-in for the real UI until the
 /// UI↔core IPC lands; handled by the app on the UI thread.
@@ -53,6 +54,15 @@ pub enum Shortcut {
     DevTools,
     /// Open or close the command bar (Ctrl+K).
     CommandBar,
+    /// Move the active tab one place up or down (Ctrl+Shift+PageUp/Down).
+    MoveTabUp,
+    MoveTabDown,
+    /// Switch to the nth workspace, counted from 0 (Ctrl+1..8); `None` is
+    /// the last one (Ctrl+9), as with tabs in other browsers.
+    Workspace(Option<u8>),
+    /// History, handled by the app so sleeping tabs keep theirs (Alt+Left/Right).
+    Back,
+    Forward,
 }
 
 /// A CDP reply: (success, body).
@@ -1220,7 +1230,16 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
     if key_code == 0x7B && !ctrl && !shift {
         return Some(Shortcut::DevTools); // F12
     }
-    if !ctrl {
+    let alt = modifiers & EVENTFLAG_ALT_DOWN != 0;
+    if alt && !ctrl && !shift {
+        return match key_code {
+            0x25 => Some(Shortcut::Back),    // Left
+            0x27 => Some(Shortcut::Forward), // Right
+            _ => None,
+        };
+    }
+    // Ctrl+Alt is AltGr on many keyboards: that is typing, not a shortcut.
+    if !ctrl || alt {
         return None;
     }
     // Windows virtual-key codes, which CEF reports on every platform.
@@ -1234,6 +1253,10 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
         (0x4C, false) => Some(Shortcut::FocusAddress), // L
         (0x49, true) => Some(Shortcut::DevTools),      // Shift+I
         (0x4B, false) => Some(Shortcut::CommandBar),   // K
+        (0x21, true) => Some(Shortcut::MoveTabUp),     // Shift+PageUp
+        (0x22, true) => Some(Shortcut::MoveTabDown),   // Shift+PageDown
+        (0x39, false) => Some(Shortcut::Workspace(None)), // 9
+        (0x31..=0x38, false) => Some(Shortcut::Workspace(Some((key_code - 0x31) as u8))),
         _ => None,
     }
 }
@@ -1272,5 +1295,35 @@ mod tests {
         );
         assert_eq!(shortcut_for(0, 0x54), None);
         assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x41), None);
+    }
+
+    #[test]
+    fn tab_workspace_and_history_shortcuts() {
+        let cs = EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN;
+        assert_eq!(shortcut_for(cs, 0x21), Some(Shortcut::MoveTabUp));
+        assert_eq!(shortcut_for(cs, 0x22), Some(Shortcut::MoveTabDown));
+        assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x22), None);
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x31),
+            Some(Shortcut::Workspace(Some(0)))
+        );
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x38),
+            Some(Shortcut::Workspace(Some(7)))
+        );
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x39),
+            Some(Shortcut::Workspace(None))
+        );
+        assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x30), None);
+        let altgr = EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN;
+        assert_eq!(shortcut_for(altgr, 0x31), None, "AltGr+1 types a character");
+        assert_eq!(shortcut_for(EVENTFLAG_ALT_DOWN, 0x25), Some(Shortcut::Back));
+        assert_eq!(
+            shortcut_for(EVENTFLAG_ALT_DOWN, 0x27),
+            Some(Shortcut::Forward)
+        );
+        assert_eq!(shortcut_for(0, 0x25), None, "plain arrows move the caret");
+        assert_eq!(shortcut_for(altgr, 0x25), None);
     }
 }
