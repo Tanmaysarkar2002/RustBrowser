@@ -2,6 +2,10 @@
 //!
 //! This is the single source of truth for what the user has open. It knows
 //! nothing about the engine; the browser coordinator keeps the two in step.
+//!
+//! Order invariant, kept by every method: in a workspace's `order`, pinned
+//! tabs come first, and the tabs of a group are next to each other. Pinned
+//! tabs are never in a group.
 
 use rb_core::{GroupId, IdGen, Millis, PageSnapshot, TabId, TabState, WorkspaceId};
 use rb_lifecycle::{Signals, TabInfo};
@@ -18,6 +22,8 @@ pub enum TabError {
     UnknownGroup(GroupId),
     #[error("group {group} belongs to another workspace than tab {tab}")]
     GroupWorkspaceMismatch { tab: TabId, group: GroupId },
+    #[error("the last workspace cannot be removed")]
+    LastWorkspace,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156,13 +162,19 @@ impl TabStore {
             .map_or(ws.order.len(), |p| p + 1)
             .max(pinned);
         ws.order.insert(pos, id);
+        // A tab opened from a grouped tab joins its group, which keeps the
+        // group's tabs together.
+        let group = after
+            .and_then(|a| self.tabs.get(&a))
+            .filter(|a| a.workspace == workspace)
+            .and_then(|a| a.group);
         let url = url.into();
         self.tabs.insert(
             id,
             Tab {
                 id,
                 workspace,
-                group: None,
+                group,
                 title: url.clone(),
                 url,
                 pinned: false,
@@ -199,6 +211,7 @@ impl TabStore {
         } else {
             None
         };
+        self.drop_if_empty(tab.group);
         Ok((tab, next))
     }
 
@@ -243,7 +256,87 @@ impl TabStore {
             .expect("tab references a live workspace");
         ws.order.retain(|t| *t != id);
         ws.order.insert(index.min(ws.order.len()), id);
+        self.normalize(workspace);
         Ok(())
+    }
+
+    /// Drag and drop: put `id` before `before` (or at the end) and make it a
+    /// member of `group` (or of none). A pinned tab dropped in the list is
+    /// unpinned.
+    pub fn move_tab_before(
+        &mut self,
+        id: TabId,
+        before: Option<TabId>,
+        group: Option<GroupId>,
+    ) -> Result<(), TabError> {
+        let workspace = self.tab(id)?.workspace;
+        if let Some(b) = before {
+            if self.tab(b)?.workspace != workspace {
+                return Err(TabError::UnknownTab(b));
+            }
+        }
+        self.check_group(id, group)?;
+        let t = self.tab_mut(id)?;
+        let old = t.group;
+        t.pinned = false;
+        t.group = group;
+        let ws = self
+            .workspaces
+            .get_mut(&workspace)
+            .expect("tab references a live workspace");
+        ws.order.retain(|t| *t != id);
+        let pos = before
+            .filter(|b| *b != id)
+            .and_then(|b| ws.order.iter().position(|t| *t == b))
+            .unwrap_or(ws.order.len());
+        ws.order.insert(pos, id);
+        // Joining a group whose tabs are elsewhere: go to the end of them.
+        if let Some(g) = group {
+            let members: Vec<usize> = ws
+                .order
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| **t != id && self.tabs[*t].group == Some(g))
+                .map(|(i, _)| i)
+                .collect();
+            let adjacent = members.iter().any(|&i| i + 1 == pos || i == pos + 1);
+            if let (false, Some(&last)) = (adjacent, members.last()) {
+                ws.order.remove(pos);
+                let last = if last > pos { last - 1 } else { last };
+                ws.order.insert(last + 1, id);
+            }
+        }
+        self.normalize(workspace);
+        self.drop_if_empty(old);
+        Ok(())
+    }
+
+    /// Restore the order invariant: pinned tabs first, then each group's
+    /// tabs together, where its first tab is. Otherwise keeps the order.
+    fn normalize(&mut self, workspace: WorkspaceId) {
+        let Some(ws) = self.workspaces.get_mut(&workspace) else {
+            return;
+        };
+        let tabs = &self.tabs;
+        let mut order = Vec::with_capacity(ws.order.len());
+        order.extend(ws.order.iter().copied().filter(|t| tabs[t].pinned));
+        let mut placed: Vec<GroupId> = Vec::new();
+        for &t in ws.order.iter().filter(|t| !tabs[*t].pinned) {
+            match tabs[&t].group {
+                None => order.push(t),
+                Some(g) if !placed.contains(&g) => {
+                    placed.push(g);
+                    order.extend(
+                        ws.order
+                            .iter()
+                            .copied()
+                            .filter(|m| !tabs[m].pinned && tabs[m].group == Some(g)),
+                    );
+                }
+                Some(_) => {}
+            }
+        }
+        ws.order = order;
     }
 
     /// Pin or unpin a tab. Pinned tabs come first in their workspace: pinning
@@ -255,6 +348,10 @@ impl TabStore {
             return Ok(());
         }
         t.pinned = pinned;
+        let old = t.group;
+        if pinned {
+            t.group = None;
+        }
         let workspace = t.workspace;
         let ws = self
             .workspaces
@@ -263,10 +360,62 @@ impl TabStore {
         ws.order.retain(|t| *t != id);
         let others_pinned = ws.order.iter().filter(|t| self.tabs[*t].pinned).count();
         ws.order.insert(others_pinned, id);
+        self.drop_if_empty(old);
         Ok(())
     }
 
+    /// Add a tab to a group (it moves to the end of the group's tabs), or
+    /// take it out of its group (it moves just after the group). A pinned
+    /// tab added to a group is unpinned.
     pub fn set_group(&mut self, id: TabId, group: Option<GroupId>) -> Result<(), TabError> {
+        self.check_group(id, group)?;
+        let tab = self.tab(id)?;
+        let (workspace, old) = (tab.workspace, tab.group);
+        if old == group && !(group.is_some() && tab.pinned) {
+            return Ok(());
+        }
+        let order: Vec<TabId> = self.workspace(workspace)?.order.clone();
+        // Where to put it: after the last tab of the group it joins, or of
+        // the group it leaves.
+        let anchor_group = group.or(old);
+        let anchor = order
+            .iter()
+            .rev()
+            .find(|t| **t != id && anchor_group.is_some() && self.tabs[*t].group == anchor_group)
+            .copied();
+        let t = self.tab_mut(id)?;
+        t.group = group;
+        if group.is_some() {
+            t.pinned = false;
+        }
+        let ws = self
+            .workspaces
+            .get_mut(&workspace)
+            .expect("tab references a live workspace");
+        if let Some(anchor) = anchor {
+            ws.order.retain(|t| *t != id);
+            let pos = ws
+                .order
+                .iter()
+                .position(|t| *t == anchor)
+                .map_or(ws.order.len(), |p| p + 1);
+            ws.order.insert(pos, id);
+        }
+        self.normalize(workspace);
+        self.drop_if_empty(old);
+        Ok(())
+    }
+
+    /// A group goes away with its last tab.
+    fn drop_if_empty(&mut self, group: Option<GroupId>) {
+        if let Some(g) = group {
+            if !self.tabs.values().any(|t| t.group == Some(g)) {
+                self.groups.remove(&g);
+            }
+        }
+    }
+
+    fn check_group(&self, id: TabId, group: Option<GroupId>) -> Result<(), TabError> {
         let ws = self.tab(id)?.workspace;
         if let Some(g) = group {
             let grp = self.groups.get(&g).ok_or(TabError::UnknownGroup(g))?;
@@ -274,8 +423,106 @@ impl TabStore {
                 return Err(TabError::GroupWorkspaceMismatch { tab: id, group: g });
             }
         }
-        self.tab_mut(id)?.group = group;
         Ok(())
+    }
+
+    pub fn group(&self, id: GroupId) -> Result<&Group, TabError> {
+        self.groups.get(&id).ok_or(TabError::UnknownGroup(id))
+    }
+
+    pub fn group_mut(&mut self, id: GroupId) -> Result<&mut Group, TabError> {
+        self.groups.get_mut(&id).ok_or(TabError::UnknownGroup(id))
+    }
+
+    /// Delete a group. Its tabs stay where they are, ungrouped.
+    pub fn remove_group(&mut self, id: GroupId) -> Result<Group, TabError> {
+        let group = self.groups.remove(&id).ok_or(TabError::UnknownGroup(id))?;
+        for t in self.tabs.values_mut().filter(|t| t.group == Some(id)) {
+            t.group = None;
+        }
+        Ok(group)
+    }
+
+    /// The tabs of a group, in display order.
+    pub fn group_tabs(&self, id: GroupId) -> Result<Vec<TabId>, TabError> {
+        let ws = self.group(id)?.workspace;
+        Ok(self
+            .workspace(ws)?
+            .order
+            .iter()
+            .copied()
+            .filter(|t| self.tabs[t].group == Some(id))
+            .collect())
+    }
+
+    pub fn rename_workspace(
+        &mut self,
+        id: WorkspaceId,
+        name: impl Into<String>,
+    ) -> Result<(), TabError> {
+        self.workspaces
+            .get_mut(&id)
+            .ok_or(TabError::UnknownWorkspace(id))?
+            .name = name.into();
+        Ok(())
+    }
+
+    /// Delete a workspace with its groups and tabs, which are returned (the
+    /// caller closes their views). The last workspace cannot be removed.
+    pub fn remove_workspace(&mut self, id: WorkspaceId) -> Result<Vec<Tab>, TabError> {
+        self.workspace(id)?;
+        if self.workspaces.len() == 1 {
+            return Err(TabError::LastWorkspace);
+        }
+        let ws = self.workspaces.remove(&id).expect("checked above");
+        self.groups.retain(|_, g| g.workspace != id);
+        Ok(ws
+            .order
+            .iter()
+            .filter_map(|t| self.tabs.remove(t))
+            .collect())
+    }
+
+    /// Move a tab to the end of another workspace, out of its group. Like
+    /// `close`, returns the neighbour that should become the old
+    /// workspace's active tab if this one was active.
+    pub fn move_to_workspace(
+        &mut self,
+        id: TabId,
+        to: WorkspaceId,
+    ) -> Result<Option<TabId>, TabError> {
+        let from = self.tab(id)?.workspace;
+        self.workspace(to)?;
+        if from == to {
+            return Ok(None);
+        }
+        let old = self
+            .workspaces
+            .get_mut(&from)
+            .expect("tab references a live workspace");
+        let pos = old
+            .order
+            .iter()
+            .position(|t| *t == id)
+            .expect("tab is in its workspace order");
+        old.order.remove(pos);
+        let next = if old.active == Some(id) {
+            old.active = None;
+            old.order.get(pos).or_else(|| old.order.last()).copied()
+        } else {
+            None
+        };
+        let t = self.tabs.get_mut(&id).expect("checked above");
+        t.workspace = to;
+        let old_group = t.group.take();
+        self.drop_if_empty(old_group);
+        self.workspaces
+            .get_mut(&to)
+            .expect("checked above")
+            .order
+            .push(id);
+        self.normalize(to);
+        Ok(next)
     }
 
     /// Record a lifecycle state change decided elsewhere (planner, engine event).
@@ -430,6 +677,95 @@ mod tests {
             s.set_group(t, Some(g)),
             Err(TabError::GroupWorkspaceMismatch { tab: t, group: g })
         );
+    }
+
+    fn order(s: &TabStore, ws: WorkspaceId) -> Vec<TabId> {
+        s.tabs_in(ws).unwrap().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn group_members_stay_together() {
+        let (mut s, ws) = store();
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|u| s.open(ws, u, None, Millis::ZERO).unwrap());
+        let g = s.add_group(ws, "Docs", 1).unwrap();
+        s.set_group(a, Some(g)).unwrap();
+        s.set_group(c, Some(g)).unwrap();
+        // c joins a at the end of the group.
+        assert_eq!(order(&s, ws), vec![a, c, b, d]);
+        // A tab opened from a grouped tab joins the group, after it.
+        let e = s.open(ws, "e", Some(c), Millis::ZERO).unwrap();
+        assert_eq!(s.tab(e).unwrap().group, Some(g));
+        assert_eq!(order(&s, ws), vec![a, c, e, b, d]);
+        // Leaving the group puts the tab right after it.
+        s.set_group(a, None).unwrap();
+        assert_eq!(order(&s, ws), vec![c, e, a, b, d]);
+        assert_eq!(s.group_tabs(g).unwrap(), vec![c, e]);
+        // Pinning takes a tab out of its group and to the front.
+        s.set_pinned(e, true).unwrap();
+        assert_eq!(s.tab(e).unwrap().group, None);
+        assert_eq!(order(&s, ws), vec![e, c, a, b, d]);
+        // Deleting the group keeps its tabs in place.
+        let g2 = s.add_group(ws, "Solo", 2).unwrap();
+        s.set_group(d, Some(g2)).unwrap();
+        s.close(d).unwrap();
+        assert!(s.group(g2).is_err(), "a group goes away with its last tab");
+        s.remove_group(g).unwrap();
+        assert_eq!(s.tab(c).unwrap().group, None);
+        assert_eq!(order(&s, ws), vec![e, c, a, b]);
+    }
+
+    #[test]
+    fn dragging_moves_tabs_into_and_out_of_groups() {
+        let (mut s, ws) = store();
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|u| s.open(ws, u, None, Millis::ZERO).unwrap());
+        let g = s.add_group(ws, "G", 0).unwrap();
+        s.set_group(b, Some(g)).unwrap();
+        s.set_group(c, Some(g)).unwrap();
+        // Drop d between b and c, into the group.
+        s.move_tab_before(d, Some(c), Some(g)).unwrap();
+        assert_eq!(order(&s, ws), vec![a, b, d, c]);
+        // Drop c before a, out of the group.
+        s.move_tab_before(c, Some(a), None).unwrap();
+        assert_eq!(order(&s, ws), vec![c, a, b, d]);
+        // Drop a into the group from afar: it lands with its members.
+        s.move_tab_before(a, None, Some(g)).unwrap();
+        assert_eq!(order(&s, ws), vec![c, b, d, a]);
+        // Dropping an ungrouped tab inside a group's run without joining it
+        // would split the group: the group closes up instead.
+        s.move_tab_before(c, Some(d), None).unwrap();
+        let o = order(&s, ws);
+        let pos = |t| o.iter().position(|x| *x == t).unwrap();
+        assert_eq!(pos(d), pos(b) + 1);
+        assert_eq!(pos(a), pos(d) + 1);
+        // A pinned tab dragged into the list is unpinned.
+        s.set_pinned(a, true).unwrap();
+        s.move_tab_before(a, None, None).unwrap();
+        assert!(!s.tab(a).unwrap().pinned);
+        assert_eq!(*order(&s, ws).last().unwrap(), a);
+    }
+
+    #[test]
+    fn workspaces_can_be_renamed_removed_and_receive_tabs() {
+        let (mut s, ws) = store();
+        let work = s.add_workspace("Work");
+        let a = s.open(ws, "a", None, Millis::ZERO).unwrap();
+        let b = s.open(ws, "b", None, Millis::ZERO).unwrap();
+        let g = s.add_group(ws, "G", 0).unwrap();
+        s.set_group(b, Some(g)).unwrap();
+        s.activate(b, Millis(1)).unwrap();
+        // Moving the active tab suggests its neighbour, and leaves its group.
+        assert_eq!(s.move_to_workspace(b, work).unwrap(), Some(a));
+        assert_eq!(s.tab(b).unwrap().group, None);
+        assert_eq!(s.tab(b).unwrap().workspace, work);
+        assert_eq!(order(&s, work), vec![b]);
+        assert_eq!(order(&s, ws), vec![a]);
+        s.rename_workspace(work, "Job").unwrap();
+        assert_eq!(s.workspace(work).unwrap().name, "Job");
+        let removed = s.remove_workspace(ws).unwrap();
+        assert_eq!(removed.iter().map(|t| t.id).collect::<Vec<_>>(), vec![a]);
+        assert!(s.tab(a).is_err());
+        assert!(s.group(g).is_err(), "its groups go too");
+        assert_eq!(s.remove_workspace(work), Err(TabError::LastWorkspace));
     }
 
     #[test]

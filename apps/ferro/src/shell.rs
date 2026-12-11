@@ -3,10 +3,10 @@
 use crate::corners::{self, Corner};
 use crate::palette::{self, Action, Cmd};
 use crate::scenario::Scenario;
-use crate::ui::{self, UiCommand, UiMemory, UiState, UiTab};
+use crate::ui::{self, UiCommand, UiGroup, UiMemory, UiState, UiTab, UiWorkspace};
 use cef::*;
 use rb_browser::Browser;
-use rb_core::{Millis, Pressure, WorkspaceId};
+use rb_core::{GroupId, Millis, Pressure, WorkspaceId};
 use rb_engine::{Command, Engine};
 use rb_engine_cef::{CefEngine, ContentStyle, Shared, Shortcut, UI_MESSAGE_PREFIX};
 use rb_lifecycle::{Policy, SystemInfo};
@@ -361,6 +361,11 @@ impl Shell {
                     .collect()
                 })
                 .unwrap_or_default(),
+            other_workspaces: tabs
+                .workspaces()
+                .filter(|w| w.id != self.workspace)
+                .map(|w| (w.id.0, w.name.clone()))
+                .collect(),
             active: active.map(|id| id.0),
             can_back,
             can_forward,
@@ -550,6 +555,7 @@ impl Shell {
                 .browser
                 .activate(rb_core::TabId(id), now)
                 .map_err(|e| e.to_string()),
+            Action::Workspace(id) => self.switch_workspace(WorkspaceId(id)),
             Action::Open(url) => self
                 .browser
                 .open(self.workspace, &url, now)
@@ -586,6 +592,8 @@ impl Shell {
                             .set_pinned(tab, !pinned)
                             .map_err(|e| e.to_string())
                     }
+                    (None, Cmd::NewWorkspace, _) => self.new_workspace(),
+                    (None, Cmd::NewGroup, Some(tab)) => self.new_group(tab),
                     (None, Cmd::ToggleKeepAwake, Some(tab)) => {
                         let on = self
                             .browser
@@ -637,11 +645,33 @@ impl Shell {
                     saved_fields: t.snapshot.as_ref().map_or(0, |s| s.fields),
                     pinned: t.pinned,
                     keep_awake: t.signals.keep_awake,
+                    group: t.group.map(|g| g.0),
                 })
                 .collect()
             })
             .unwrap_or_default();
-        let count = |names: &[&str]| list.iter().filter(|t| names.contains(&t.state)).count();
+        let groups = tabs
+            .groups_in(self.workspace)
+            .map(|g| UiGroup {
+                id: g.id.0,
+                name: g.name.clone(),
+                color: g.color % ui::GROUP_COLORS,
+                collapsed: g.collapsed,
+            })
+            .collect();
+        let workspaces = tabs
+            .workspaces()
+            .map(|w| UiWorkspace {
+                id: w.id.0,
+                name: w.name.clone(),
+                tabs: w.order.len(),
+            })
+            .collect();
+        // Memory is shared by all workspaces, so count every tab.
+        let count = |states: &[rb_core::TabState]| {
+            tabs.tabs().filter(|t| states.contains(&t.state)).count()
+        };
+        use rb_core::TabState as S;
         UiState {
             active: active.map(|id| id.0),
             url: active_tab.map(|t| t.url.clone()).unwrap_or_default(),
@@ -653,11 +683,15 @@ impl Shell {
             memory: UiMemory {
                 bytes: self.last_memory,
                 system_bytes: self.system_memory,
-                live: count(&["active", "hidden"]),
-                frozen: count(&["frozen"]),
-                sleeping: count(&["sleeping", "unloaded"]),
+                live: count(&[S::Active, S::Hidden]),
+                frozen: count(&[S::Frozen]),
+                sleeping: count(&[S::Discarded, S::Unloaded]),
+                hidden: count(&[S::Hidden]),
             },
             tabs: list,
+            groups,
+            workspace: self.workspace.0,
+            workspaces,
         }
     }
 
@@ -781,12 +815,152 @@ impl Shell {
                 .browser
                 .set_keep_awake(tab(id), on, now)
                 .map_err(|e| e.to_string()),
+            UiCommand::SwitchWorkspace { workspace } => {
+                self.switch_workspace(WorkspaceId(workspace))
+            }
+            UiCommand::NewWorkspace => self.new_workspace(),
+            UiCommand::FocusSidebar => {
+                View::from(&self.ui).request_focus();
+                return;
+            }
+            UiCommand::RenameWorkspace { workspace, name } => {
+                let name = ui::clean_name(&name);
+                if name.is_empty() {
+                    Ok(())
+                } else {
+                    self.browser
+                        .tabs_mut()
+                        .rename_workspace(WorkspaceId(workspace), name)
+                        .map_err(|e| e.to_string())
+                }
+            }
+            UiCommand::DeleteWorkspace { workspace } => {
+                self.delete_workspace(WorkspaceId(workspace))
+            }
+            UiCommand::MoveToWorkspace { tab: id, workspace } => self
+                .browser
+                .move_to_workspace(tab(id), WorkspaceId(workspace), now)
+                .map_err(|e| e.to_string()),
+            UiCommand::NewGroup { tab: id } => self.new_group(tab(id)),
+            UiCommand::SetGroup { tab: id, group } => self
+                .browser
+                .tabs_mut()
+                .set_group(tab(id), group.map(GroupId))
+                .map_err(|e| e.to_string()),
+            UiCommand::RenameGroup { group, name } => self
+                .browser
+                .tabs_mut()
+                .group_mut(GroupId(group))
+                .map(|g| g.name = ui::clean_name(&name))
+                .map_err(|e| e.to_string()),
+            UiCommand::GroupColor { group, color } => self
+                .browser
+                .tabs_mut()
+                .group_mut(GroupId(group))
+                .map(|g| g.color = color % ui::GROUP_COLORS)
+                .map_err(|e| e.to_string()),
+            UiCommand::CollapseGroup { group, collapsed } => self
+                .browser
+                .tabs_mut()
+                .group_mut(GroupId(group))
+                .map(|g| g.collapsed = collapsed)
+                .map_err(|e| e.to_string()),
+            UiCommand::Ungroup { group } => self
+                .browser
+                .tabs_mut()
+                .remove_group(GroupId(group))
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            UiCommand::CloseGroup { group } => self
+                .browser
+                .close_group(GroupId(group), now)
+                .map_err(|e| e.to_string()),
+            UiCommand::MoveTab {
+                tab: id,
+                before,
+                group,
+            } => self
+                .browser
+                .tabs_mut()
+                .move_tab_before(tab(id), before.map(rb_core::TabId), group.map(GroupId))
+                .map_err(|e| e.to_string()),
         };
         if let Err(e) = result {
             warn!(error = %e, "UI command failed");
         }
         self.browser.pump_events(now);
         self.refresh();
+    }
+
+    /// Show workspace `to`. An empty workspace gets a new tab.
+    fn switch_workspace(&mut self, to: WorkspaceId) -> Result<(), String> {
+        let now = self.now();
+        let from = self.workspace;
+        let shown = self
+            .browser
+            .switch_workspace(from, to, now)
+            .map_err(|e| e.to_string())?;
+        self.workspace = to;
+        if shown.is_none() {
+            let home = self.home.clone();
+            self.browser
+                .open(to, &home, now)
+                .and_then(|id| self.browser.activate(id, now))
+                .map_err(|e| e.to_string())?;
+        }
+        info!(workspace = %to, "switched workspace");
+        self.focus_active();
+        Ok(())
+    }
+
+    fn new_workspace(&mut self) -> Result<(), String> {
+        let names: Vec<String> = self
+            .browser
+            .tabs()
+            .workspaces()
+            .map(|w| w.name.clone())
+            .collect();
+        let name = (2..)
+            .map(|n| format!("Space {n}"))
+            .find(|n| !names.contains(n))
+            .expect("some number is free");
+        let ws = self.browser.add_workspace(&name);
+        self.switch_workspace(ws)?;
+        // The sidebar asks for a name next: keep the keyboard there.
+        View::from(&self.ui).request_focus();
+        Ok(())
+    }
+
+    /// Delete a workspace and its tabs. Deleting the one on screen shows the
+    /// one before it (or after it) first. The last one cannot be deleted.
+    fn delete_workspace(&mut self, ws: WorkspaceId) -> Result<(), String> {
+        let ids: Vec<WorkspaceId> = self.browser.tabs().workspaces().map(|w| w.id).collect();
+        let Some(pos) = ids.iter().position(|w| *w == ws) else {
+            return Err(format!("unknown workspace {ws}"));
+        };
+        if ids.len() == 1 {
+            return Err("the last workspace cannot be deleted".into());
+        }
+        if ws == self.workspace {
+            let other = if pos > 0 { ids[pos - 1] } else { ids[pos + 1] };
+            self.switch_workspace(other)?;
+        }
+        self.browser.remove_workspace(ws).map_err(|e| e.to_string())
+    }
+
+    /// Put `tab` in a new, unnamed group, in the first colour not used yet.
+    fn new_group(&mut self, tab: rb_core::TabId) -> Result<(), String> {
+        let tabs = self.browser.tabs();
+        let ws = tabs.tab(tab).map_err(|e| e.to_string())?.workspace;
+        let used: Vec<u8> = tabs.groups_in(ws).map(|g| g.color).collect();
+        // Blue first, grey last.
+        let color = (1..ui::GROUP_COLORS)
+            .chain([0])
+            .find(|c| !used.contains(c))
+            .unwrap_or(u8::try_from(used.len()).unwrap_or(0) % ui::GROUP_COLORS);
+        let tabs = self.browser.tabs_mut();
+        let group = tabs.add_group(ws, "", color).map_err(|e| e.to_string())?;
+        tabs.set_group(tab, Some(group)).map_err(|e| e.to_string())
     }
 
     fn update_title(&self) {

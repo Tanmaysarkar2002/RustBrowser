@@ -18,7 +18,7 @@
     user-select: none; overflow: hidden;
   }
   button { font: inherit; color: inherit; cursor: pointer; border: 0; background: transparent; }
-  button:focus-visible, input:focus-visible, .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button:focus-visible, input:focus-visible, .tab:focus-visible, .group-head:focus-visible, .pin:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   nav { height: 100%; display: flex; flex-direction: column; gap: 12px; padding: 10px 8px; }
 
   .brand-row { display: flex; align-items: center; height: 34px; padding: 0 2px; }
@@ -57,6 +57,58 @@
   .pin.sleeping .fav, .pin.unloaded .fav, .pin.frozen .fav { opacity: .55; }
   .pin .badge { position: absolute; right: 3px; top: 3px; display: flex; }
 
+  .spaces { display: flex; align-items: center; gap: 4px; flex: none; overflow-x: auto; scrollbar-width: none; padding: 1px; }
+  .space { flex: none; display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 6px; border-radius: 8px; color: var(--ink-2); max-width: 150px; }
+  .space:hover { background: rgba(255,255,255,.55); }
+  .space.current { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.08); padding-right: 10px; }
+  .space .mark { flex: none; width: 18px; height: 18px; border-radius: 5px; color: #fff; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .space .name { display: none; font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .space.current .name { display: block; }
+  .space.drop { box-shadow: inset 0 0 0 2px var(--accent); }
+  .add-space { width: 30px; height: 30px; }
+
+  .section .label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+  .rename { font: inherit; font-weight: 600; color: var(--ink); min-width: 0; flex: 1; height: 24px; padding: 0 6px; margin: -3px 0; border: 0; border-radius: 6px;
+    background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--accent); outline: none; }
+
+  .group { display: flex; flex-direction: column; gap: 2px; flex: none; }
+  .group-head { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 2px; border-radius: 8px; cursor: default; flex: none; font-weight: 600; font-size: 12.5px; }
+  .group-head:hover { background: rgba(255,255,255,.55); }
+  .group-head .chev { width: 22px; height: 22px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--ink-2); flex: none; transition: transform .15s ease; }
+  .group.collapsed .chev { transform: rotate(-90deg); }
+  .group-head .gdot { width: 10px; height: 10px; border-radius: 3.5px; flex: none; }
+  .group-head .gname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .group-head .gname.unnamed { color: var(--ink-3); font-weight: 500; }
+  .group-head .gcount { color: var(--ink-3); font-weight: 500; font-size: 11.5px; padding: 0 4px; }
+  .group-head .more { width: 22px; height: 22px; border-radius: 6px; color: var(--ink-2); display: none; align-items: center; justify-content: center; flex: none; }
+  .group-head:hover .more, .group-head:focus-within .more { display: flex; }
+  .group-head .more:hover { background: rgba(0,0,0,.07); }
+  .members { display: flex; flex-direction: column; gap: 2px; margin-left: 12px; padding-left: 6px; border-left: 2px solid var(--gc); }
+  .group.collapsed .members .tab:not(.active) { display: none; }
+  .group.collapsed .members:not(:has(.active)) { display: none; }
+
+  .tab.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+  .tab.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+  .group-head.drop-into { box-shadow: inset 0 0 0 2px var(--accent); }
+  .group-head.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+  .tabs.drop-end { box-shadow: inset 0 -2px 0 var(--accent); }
+  .pinned.drop, .pinned-drop.drop { box-shadow: inset 0 0 0 2px var(--accent); border-radius: 10px; }
+  /* Shown over the section header while dragging, so nothing moves. */
+  .section { position: relative; }
+  .pinned-drop { display: none; position: absolute; inset: 0; border-radius: 8px; border: 1.5px dashed var(--ink-3); background: var(--ground);
+    color: var(--ink-2); font-size: 12px; font-weight: 500; align-items: center; justify-content: center; }
+  body.dragging .pinned-drop { display: flex; }
+  .dragging-src { opacity: .45; }
+
+  .menu .swatches { display: flex; gap: 6px; padding: 6px 10px 4px; }
+  .menu .swatch { width: 18px; height: 18px; padding: 0; border-radius: 50%; flex: none; }
+  .menu .swatch.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--ink-2); }
+  .menu .swatch:hover, .menu .swatch:focus-visible { background-image: none; outline: none; box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--accent); }
+  .menu .dot-icon { width: 10px; height: 10px; border-radius: 3.5px; margin: 0 2px; flex: none; }
+  .menu .danger { color: #B42318; }
+  .menu .danger svg { color: #B42318; }
+  .menu .note { padding: 6px 10px; color: var(--ink-2); font-size: 12px; max-width: 220px; }
+
   .menu { position: fixed; z-index: 10; min-width: 176px; padding: 4px; border-radius: 10px; background: var(--surface);
     box-shadow: 0 8px 28px rgba(0,0,0,.16), 0 0 0 1px rgba(0,0,0,.06); }
   .menu[hidden] { display: none; }
@@ -85,9 +137,10 @@
     <button class="icon-btn" id="new-tab-top" aria-label="New tab" title="New tab (Ctrl T)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
   </div>
 
-  <div class="pinned" id="pinned" role="tablist" aria-label="Pinned tabs"></div>
+  <div class="spaces" id="spaces" role="tablist" aria-label="Workspaces"></div>
 
-  <div class="section"><span class="dot" aria-hidden="true"></span>Tabs<span class="count" id="tab-count"></span></div>
+  <div class="pinned" id="pinned" role="tablist" aria-label="Pinned tabs"></div>
+  <div class="section" id="section"><span class="dot" aria-hidden="true"></span><span class="label" id="space-name">Tabs</span><span class="count" id="tab-count"></span><div class="pinned-drop" id="pinned-drop">Drop here to pin</div></div>
   <div class="tabs" id="tabs" role="tablist" aria-label="Open tabs" aria-orientation="vertical"></div>
   <button class="new-tab" id="new-tab" title="New tab (Ctrl T)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New tab</button>
 
@@ -118,7 +171,14 @@
     audio: ['#3B5BDB', 'Playing audio: kept awake', '<path d="M11 5L6 9H3v6h3l5 4z"/><path d="M16 9a4 4 0 0 1 0 6"/>'],
   };
   const FAV_COLORS = ['#DCDAF5', '#D4E6D0', '#F3E7B8', '#F6D9C8', '#D6E4F0', '#EBD5E6'];
+  // Group colours, by the index the core stores (ui::GROUP_COLORS of them).
+  const GROUP_COLORS = [
+    ['Grey', '#8A8780'], ['Blue', '#3B6FD8'], ['Red', '#D2453C'], ['Amber', '#C98A12'],
+    ['Green', '#2F9A5B'], ['Pink', '#C9457E'], ['Purple', '#7B52C7'], ['Teal', '#1C8C8C'],
+  ];
+  const SPACE_COLORS = ['#3B5BDB', '#2F9A5B', '#C9457E', '#C98A12', '#7B52C7', '#1C8C8C', '#D2453C', '#5F5E5A'];
   const svgNS = 'http://www.w3.org/2000/svg';
+  const SVG_ATTRS = 'aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
 
   function icon(kind, size = 13) {
     const [color, label, paths] = ICONS[kind];
@@ -132,6 +192,14 @@
     return svg;
   }
 
+  // An element holding constant SVG markup (never page data).
+  function svgEl(tag, cls, size, paths) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    el.innerHTML = `<svg ${SVG_ATTRS} width="${size}" height="${size}">${paths}</svg>`;
+    return el;
+  }
+
   function favColor(host) {
     let h = 0;
     for (const c of host) h = (h * 31 + c.charCodeAt(0)) >>> 0;
@@ -142,6 +210,11 @@
     const isAddress = /^[\d.:\[\]]+$/.test(tab.host) || tab.host === 'localhost' || !tab.host;
     // For bare addresses (127.0.0.1:8765/images.html), use the page part.
     const name = isAddress ? tab.title.replace(/^(localhost|[\d.:\[\]]+)\/?/, '') : tab.host.replace(/^www\./, '');
+    const m = name.match(/[\p{L}\p{N}]/u);
+    return m ? m[0].toUpperCase() : '•';
+  }
+
+  function initial(name) {
     const m = name.match(/[\p{L}\p{N}]/u);
     return m ? m[0].toUpperCase() : '•';
   }
@@ -160,6 +233,9 @@
     return ICONS[tab.state] ? tab.state : null;
   }
 
+  const groupColor = (g) => (GROUP_COLORS[g.color] || GROUP_COLORS[0])[1];
+  const groupLabel = (g) => g.name || 'Unnamed group';
+
   function renderPin(tab, active) {
     const tile = document.createElement('div');
     tile.className = 'pin ' + tab.state + (tab.id === active ? ' active' : '');
@@ -168,6 +244,7 @@
     tile.setAttribute('aria-label', tab.title || tab.host || 'Pinned tab');
     tile.tabIndex = tab.id === active ? 0 : -1;
     tile.dataset.id = tab.id;
+    tile.draggable = true;
     tile.title = (tab.title || tab.host) + (tab.host ? '\n' + tab.host : '') + '\nRight-click for options';
     const fav = document.createElement('span');
     fav.className = 'fav';
@@ -192,6 +269,7 @@
     row.setAttribute('aria-selected', String(tab.id === active));
     row.tabIndex = tab.id === active ? 0 : -1;
     row.dataset.id = tab.id;
+    row.draggable = true;
     row.title = tab.title + (tab.host ? '\n' + tab.host : '');
 
     const fav = document.createElement('span');
@@ -209,38 +287,131 @@
     const kind = stateIcon(tab);
     if (kind) state.append(icon(kind));
 
-    const close = document.createElement('button');
-    close.className = 'close';
+    const close = svgEl('button', 'close', 12, '<path d="M6 6l12 12M18 6L6 18"/>');
     close.setAttribute('aria-label', 'Close tab');
     close.title = 'Close tab (Ctrl W)';
-    close.innerHTML = '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
     close.dataset.close = tab.id;
 
     row.append(fav, title, state, close);
     return row;
   }
 
+  function renderGroup(g, members, active) {
+    const box = document.createElement('div');
+    box.className = 'group' + (g.collapsed ? ' collapsed' : '');
+    box.style.setProperty('--gc', groupColor(g));
+    box.dataset.group = g.id;
+
+    const head = document.createElement('div');
+    head.className = 'group-head';
+    head.dataset.group = g.id;
+    head.tabIndex = -1;
+    head.setAttribute('role', 'button');
+    head.setAttribute('aria-expanded', String(!g.collapsed));
+    head.title = groupLabel(g) + ` (${members.length} tab${members.length === 1 ? '' : 's'})\nClick to ${g.collapsed ? 'expand' : 'collapse'}, right-click for options`;
+    const chev = svgEl('span', 'chev', 12, '<path d="M6 9l6 6 6-6"/>');
+    const dot = document.createElement('span');
+    dot.className = 'gdot';
+    dot.style.background = groupColor(g);
+    const name = document.createElement('span');
+    name.className = 'gname' + (g.name ? '' : ' unnamed');
+    name.textContent = groupLabel(g);
+    const count = document.createElement('span');
+    count.className = 'gcount';
+    count.textContent = members.length;
+    const more = svgEl('button', 'more', 14, '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>');
+    more.setAttribute('aria-label', 'Group options');
+    more.dataset.groupMenu = g.id;
+    head.append(chev, dot, name, count, more);
+
+    const list = document.createElement('div');
+    list.className = 'members';
+    list.append(...members.map((t) => renderTab(t, active)));
+    box.append(head, list);
+    return box;
+  }
+
+  function renderSpaces(s) {
+    const chips = s.workspaces.map((w, i) => {
+      const b = document.createElement('button');
+      const current = w.id === s.workspace;
+      b.className = 'space' + (current ? ' current' : '');
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(current));
+      b.dataset.space = w.id;
+      b.title = `${w.name} (${w.tabs} tab${w.tabs === 1 ? '' : 's'})` + (current ? '\nDouble-click to rename' : '');
+      const mark = document.createElement('span');
+      mark.className = 'mark';
+      mark.style.background = SPACE_COLORS[i % SPACE_COLORS.length];
+      mark.textContent = initial(w.name);
+      mark.setAttribute('aria-hidden', 'true');
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = w.name;
+      b.setAttribute('aria-label', w.name);
+      b.append(mark, name);
+      return b;
+    });
+    const add = svgEl('button', 'icon-btn add-space', 15, '<path d="M12 5v14M5 12h14"/>');
+    add.id = 'add-space';
+    add.setAttribute('aria-label', 'New workspace');
+    add.title = 'New workspace';
+    $('spaces').replaceChildren(...chips, add);
+    const cur = $('spaces').querySelector('.current');
+    if (cur) cur.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function renderLists(s, pinned, others) {
+    $('pinned').replaceChildren(...pinned.map((t) => renderPin(t, s.active)));
+    const groups = new Map(s.groups.map((g) => [g.id, g]));
+    const rows = [];
+    const done = new Set();
+    for (const t of others) {
+      const g = t.group != null && groups.get(t.group);
+      if (!g) { rows.push(renderTab(t, s.active)); continue; }
+      if (done.has(g.id)) continue;
+      done.add(g.id);
+      rows.push(renderGroup(g, others.filter((m) => m.group === g.id), s.active));
+    }
+    if (rows.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'No tabs open';
+      rows.push(empty);
+    }
+    const list = $('tabs');
+    list.replaceChildren(...rows);
+    $('tab-count').textContent = others.length;
+    const activeRow = list.querySelector('.tab.active');
+    if (activeRow) activeRow.scrollIntoView({ block: 'nearest' });
+  }
+
+  let lastSpaces = '';
+  let lastList = '';
+  let state = null;
   const tabsById = new Map();
+  // Set when we asked for a new group or workspace: rename it once it shows up.
+  let pendingRename = null;
+  let renaming = false;
+  let deferred = null;
 
   window.rb = {
     render(s) {
+      // Don't rebuild the list under an open name field; catch up after.
+      if (renaming) { deferred = s; return; }
+      const before = state;
+      state = s;
       tabsById.clear();
       for (const t of s.tabs) tabsById.set(t.id, t);
+      // Rebuild only what changed: a rebuilt element under the pointer
+      // loses the click in progress.
+      const spacesKey = JSON.stringify([s.workspace, s.workspaces]);
+      if (spacesKey !== lastSpaces) { lastSpaces = spacesKey; renderSpaces(s); }
+
       const pinned = s.tabs.filter((t) => t.pinned);
       const others = s.tabs.filter((t) => !t.pinned);
-      $('pinned').replaceChildren(...pinned.map((t) => renderPin(t, s.active)));
-      const list = $('tabs');
-      const rows = others.map((t) => renderTab(t, s.active));
-      if (rows.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'empty';
-        empty.textContent = 'No tabs open';
-        rows.push(empty);
-      }
-      list.replaceChildren(...rows);
-      $('tab-count').textContent = others.length;
-      const activeRow = list.querySelector('.tab.active');
-      if (activeRow) activeRow.scrollIntoView({ block: 'nearest' });
+      const listKey = JSON.stringify([s.active, s.tabs, s.groups]);
+      if (listKey !== lastList) { lastList = listKey; renderLists(s, pinned, others); }
 
       const m = s.memory;
       $('mem-total').textContent = gb(m.bytes);
@@ -251,33 +422,315 @@
       if (m.system_bytes) {
         $('mem-detail').append(document.createElement('br'), `${pct.toFixed(0)}% of ${gb(m.system_bytes)} system memory`);
       }
-      $('sleep-others').disabled = s.tabs.filter((t) => t.state === 'hidden').length === 0;
+      $('sleep-others').disabled = m.hidden === 0;
+
+      // A group or workspace we just asked for: let the user name it.
+      if (pendingRename && before) {
+        const kind = pendingRename;
+        if (kind === 'group') {
+          const known = new Set(before.groups.map((g) => g.id));
+          const fresh = s.groups.find((g) => !known.has(g.id));
+          if (fresh) { pendingRename = null; renameGroup(fresh.id); }
+        } else if (kind === 'space' && before.workspace !== s.workspace
+            && !before.workspaces.some((w) => w.id === s.workspace)) {
+          pendingRename = null;
+          renameSpace();
+        }
+      }
     },
   };
+
+  // ---- Renaming in place ----------------------------------------------------
+
+  function editName(target, initialValue, placeholder, commit) {
+    if (renaming || !target) return;
+    renaming = true;
+    const input = document.createElement('input');
+    input.className = 'rename';
+    input.value = initialValue;
+    input.placeholder = placeholder;
+    input.maxLength = 40;
+    input.setAttribute('aria-label', placeholder);
+    const saved = [...target.childNodes];
+    target.replaceChildren(input);
+    let finished = false;
+    const finish = (ok) => {
+      if (finished) return;
+      finished = true;
+      renaming = false;
+      target.replaceChildren(...saved);
+      if (ok && input.value.trim() !== initialValue) commit(input.value.trim());
+      if (deferred) { const s = deferred; deferred = null; rb.render(s); }
+    };
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    // A page that just opened (a new workspace's tab) can take the keyboard
+    // a moment later: for a short while, ask for it back instead of closing.
+    const opened = Date.now();
+    input.addEventListener('blur', () => setTimeout(() => {
+      if (finished) return;
+      if (!document.hasFocus() && Date.now() - opened < 1500) {
+        send({ cmd: 'focus_sidebar' });
+        window.addEventListener('focus', () => { if (!finished) input.focus(); }, { once: true });
+        return;
+      }
+      if (document.activeElement !== input) finish(true);
+    }, 0));
+    input.addEventListener('click', (e) => e.stopPropagation());
+    send({ cmd: 'focus_sidebar' });
+    input.focus();
+    input.select();
+  }
+
+  function renameGroup(id) {
+    const g = state && state.groups.find((x) => x.id === id);
+    const name = document.querySelector(`.group-head[data-group="${id}"] .gname`);
+    if (!g || !name) return;
+    editName(name, g.name, 'Name this group', (v) => send({ cmd: 'rename_group', group: id, name: v }));
+  }
+
+  function renameSpace() {
+    const ws = state && state.workspaces.find((w) => w.id === state.workspace);
+    if (!ws) return;
+    editName($('space-name'), ws.name, 'Name this workspace', (v) => {
+      if (v) send({ cmd: 'rename_workspace', workspace: ws.id, name: v });
+    });
+  }
+
+  // ---- Menus ----------------------------------------------------------------
+
+  const MENU_ICONS = {
+    pin: '<path d="M9 3h6l-1 6 4 4H6l4-4z"/><path d="M12 13v8"/>',
+    awake: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/>',
+    close: '<path d="M6 6l12 12M18 6L6 18"/>',
+    group: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/>',
+    ungroup: '<rect x="3" y="4" width="18" height="16" rx="3" stroke-dasharray="3 3"/>',
+    rename: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+    collapse: '<path d="M6 15l6-6 6 6"/>',
+    expand: '<path d="M6 9l6 6 6-6"/>',
+    move: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  };
+  const menu = $('menu');
+  let menuReturn = null;
+  function hideMenu() {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    if (menuReturn && document.contains(menuReturn)) menuReturn.focus();
+    menuReturn = null;
+  }
+
+  // items: null (separator), {note}, {swatches, group}, or {icon|dot, label, msg|run, danger}.
+  function showMenu(items, x, y, from) {
+    menuReturn = from || document.activeElement;
+    menu.replaceChildren(...items.map((item) => {
+      if (!item) return document.createElement('hr');
+      if (item.note) {
+        const p = document.createElement('div');
+        p.className = 'note';
+        p.textContent = item.note;
+        return p;
+      }
+      if (item.swatches) {
+        const row = document.createElement('div');
+        row.className = 'swatches';
+        row.setAttribute('role', 'group');
+        row.setAttribute('aria-label', 'Group colour');
+        GROUP_COLORS.forEach(([name, color], i) => {
+          const b = document.createElement('button');
+          b.className = 'swatch' + (item.group.color === i ? ' on' : '');
+          b.style.background = color;
+          b.setAttribute('role', 'menuitemradio');
+          b.setAttribute('aria-checked', String(item.group.color === i));
+          b.setAttribute('aria-label', name);
+          b.title = name;
+          b.addEventListener('click', () => { hideMenu(); send({ cmd: 'group_color', group: item.group.id, color: i }); });
+          row.append(b);
+        });
+        return row;
+      }
+      const b = document.createElement('button');
+      b.setAttribute('role', 'menuitem');
+      if (item.danger) b.className = 'danger';
+      if (item.dot) {
+        const d = document.createElement('span');
+        d.className = 'dot-icon';
+        d.style.background = item.dot;
+        b.append(d);
+      } else {
+        b.innerHTML = `<svg ${SVG_ATTRS} width="14" height="14">${MENU_ICONS[item.icon]}</svg>`; // constant markup
+      }
+      b.append(item.label);
+      b.addEventListener('click', () => {
+        if (item.keepOpen) return item.run();
+        hideMenu();
+        if (item.msg) send(item.msg);
+        if (item.run) item.run();
+      });
+      return b;
+    }));
+    menu.hidden = false;
+    const r = menu.getBoundingClientRect();
+    menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
+    const first = menu.querySelector('button');
+    if (first) first.focus();
+  }
+
+  function tabMenu(id, x, y, from) {
+    const t = tabsById.get(id);
+    if (!t || !state) return;
+    const items = [
+      { icon: 'pin', label: t.pinned ? 'Unpin tab' : 'Pin tab', msg: { cmd: 'pin', tab: id, pinned: !t.pinned } },
+      { icon: 'awake', label: t.keep_awake ? 'Allow sleeping' : 'Never sleep', msg: { cmd: 'keep_awake', tab: id, on: !t.keep_awake } },
+      null,
+      { icon: 'group', label: 'Add to new group', msg: { cmd: 'new_group', tab: id }, run: () => { pendingRename = 'group'; } },
+    ];
+    for (const g of state.groups) {
+      if (g.id !== t.group) items.push({ dot: groupColor(g), label: 'Add to ' + groupLabel(g), msg: { cmd: 'set_group', tab: id, group: g.id } });
+    }
+    if (t.group != null) items.push({ icon: 'ungroup', label: 'Remove from group', msg: { cmd: 'set_group', tab: id, group: null } });
+    const others = state.workspaces.filter((w) => w.id !== state.workspace);
+    if (others.length) {
+      items.push(null);
+      for (const w of others) items.push({ icon: 'move', label: 'Move to ' + w.name, msg: { cmd: 'move_to_workspace', tab: id, workspace: w.id } });
+    }
+    items.push(null, { icon: 'close', label: 'Close tab', msg: { cmd: 'close', tab: id } });
+    showMenu(items, x, y, from);
+  }
+
+  function groupMenu(id, x, y, from) {
+    const g = state && state.groups.find((x) => x.id === id);
+    if (!g) return;
+    const n = state.tabs.filter((t) => t.group === id).length;
+    showMenu([
+      { icon: 'rename', label: g.name ? 'Rename group' : 'Name group', run: () => renameGroup(id) },
+      { swatches: true, group: g },
+      null,
+      { icon: g.collapsed ? 'expand' : 'collapse', label: g.collapsed ? 'Expand' : 'Collapse', msg: { cmd: 'collapse_group', group: id, collapsed: !g.collapsed } },
+      { icon: 'ungroup', label: 'Ungroup', msg: { cmd: 'ungroup', group: id } },
+      null,
+      { icon: 'close', label: n === 1 ? 'Close group (1 tab)' : `Close group (${n} tabs)`, msg: { cmd: 'close_group', group: id }, danger: true },
+    ], x, y, from);
+  }
+
+  function spaceMenu(id, x, y, from) {
+    const w = state && state.workspaces.find((x) => x.id === id);
+    if (!w) return;
+    const last = state.workspaces.length === 1;
+    const items = [
+      { icon: 'rename', label: 'Rename workspace', run: () => {
+        if (id === state.workspace) renameSpace();
+        else { send({ cmd: 'switch_workspace', workspace: id }); pendingRenameSpace = id; }
+      } },
+    ];
+    if (!last) {
+      const confirm = () => showMenu([
+        { note: w.tabs ? `Delete “${w.name}” and close its ${w.tabs === 1 ? 'tab' : w.tabs + ' tabs'}?` : `Delete “${w.name}”?` },
+        { icon: 'trash', label: 'Delete workspace', msg: { cmd: 'delete_workspace', workspace: id }, danger: true },
+        { icon: 'close', label: 'Cancel' },
+      ], x, y, from);
+      items.push(null, { icon: 'trash', label: 'Delete workspace…', danger: true, keepOpen: true, run: confirm });
+    }
+    showMenu(items, x, y, from);
+  }
+  // Rename asked for a workspace that was not on screen: once it is.
+  let pendingRenameSpace = null;
+  const renderInner = rb.render;
+  rb.render = (s) => {
+    renderInner(s);
+    if (pendingRenameSpace != null && s.workspace === pendingRenameSpace && !renaming) {
+      pendingRenameSpace = null;
+      renameSpace();
+    }
+  };
+
+  document.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const el = e.target.closest('.tab, .pin, .group-head, .space');
+    if (!el) return hideMenu();
+    if (el.dataset.space) spaceMenu(Number(el.dataset.space), e.clientX, e.clientY, el);
+    else if (el.dataset.group && el.classList.contains('group-head')) groupMenu(Number(el.dataset.group), e.clientX, e.clientY, el);
+    else tabMenu(Number(el.dataset.id), e.clientX, e.clientY, el);
+  });
+  document.addEventListener('mousedown', (e) => { if (!menu.contains(e.target)) hideMenu(); });
+  document.addEventListener('keydown', (e) => {
+    if (!menu.hidden) {
+      const items = [...menu.querySelectorAll('button')];
+      const i = items.indexOf(document.activeElement);
+      if (e.key === 'Escape') { hideMenu(); e.preventDefault(); }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const step = (e.key === 'ArrowDown' || e.key === 'ArrowRight') ? 1 : items.length - 1;
+        items[(i + step) % items.length].focus();
+      }
+      return;
+    }
+    const el = document.activeElement && document.activeElement.closest('.tab, .pin, .group-head, .space');
+    if (el && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      if (el.dataset.space) spaceMenu(Number(el.dataset.space), r.left + 8, r.bottom, el);
+      else if (el.classList.contains('group-head')) groupMenu(Number(el.dataset.group), r.left + 16, r.bottom, el);
+      else tabMenu(Number(el.dataset.id), r.left + 16, r.bottom, el);
+    }
+  });
+  window.addEventListener('blur', hideMenu);
+
+  // ---- Clicks and keys --------------------------------------------------------
 
   $('tabs').addEventListener('click', (e) => {
     const close = e.target.closest('[data-close]');
     if (close) return send({ cmd: 'close', tab: Number(close.dataset.close) });
+    const more = e.target.closest('[data-group-menu]');
+    if (more) {
+      const r = more.getBoundingClientRect();
+      return groupMenu(Number(more.dataset.groupMenu), r.left, r.bottom + 2, more.closest('.group-head'));
+    }
+    const head = e.target.closest('.group-head');
+    if (head) {
+      const g = state.groups.find((x) => x.id === Number(head.dataset.group));
+      if (g) send({ cmd: 'collapse_group', group: g.id, collapsed: !g.collapsed });
+      return;
+    }
     const row = e.target.closest('.tab');
     if (row) send({ cmd: 'activate', tab: Number(row.dataset.id) });
+  });
+  $('tabs').addEventListener('dblclick', (e) => {
+    const name = e.target.closest('.gname');
+    if (name) { e.preventDefault(); renameGroup(Number(name.closest('.group-head').dataset.group)); }
   });
   $('tabs').addEventListener('auxclick', (e) => {
     const row = e.target.closest('.tab');
     if (row && e.button === 1) send({ cmd: 'close', tab: Number(row.dataset.id) });
   });
   $('tabs').addEventListener('keydown', (e) => {
-    const rows = [...document.querySelectorAll('.tab')];
+    const rows = [...document.querySelectorAll('#tabs .tab, #tabs .group-head')].filter((r) => r.offsetParent);
     const i = rows.indexOf(document.activeElement);
     if (i < 0) return;
+    const el = rows[i];
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const next = rows[(i + (e.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length];
-      next.tabIndex = 0; rows[i].tabIndex = -1; next.focus();
+      next.tabIndex = 0; el.tabIndex = -1; next.focus();
+    } else if (el.classList.contains('group-head')) {
+      const g = state.groups.find((x) => x.id === Number(el.dataset.group));
+      if (!g) return;
+      if (e.key === 'Enter' || e.key === ' ' || (e.key === 'ArrowLeft' && !g.collapsed) || (e.key === 'ArrowRight' && g.collapsed)) {
+        e.preventDefault();
+        send({ cmd: 'collapse_group', group: g.id, collapsed: !g.collapsed });
+      } else if (e.key === 'F2') {
+        e.preventDefault();
+        renameGroup(g.id);
+      }
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      send({ cmd: 'activate', tab: Number(rows[i].dataset.id) });
+      send({ cmd: 'activate', tab: Number(el.dataset.id) });
     } else if (e.key === 'Delete') {
-      send({ cmd: 'close', tab: Number(rows[i].dataset.id) });
+      send({ cmd: 'close', tab: Number(el.dataset.id) });
     }
   });
 
@@ -293,65 +746,106 @@
     }
   });
 
-  // Right-click menu (also Shift+F10 or the context-menu key on a focused tab).
-  const MENU_ICONS = {
-    pin: '<path d="M9 3h6l-1 6 4 4H6l4-4z"/><path d="M12 13v8"/>',
-    awake: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/>',
-    close: '<path d="M6 6l12 12M18 6L6 18"/>',
-  };
-  const menu = $('menu');
-  function hideMenu() { menu.hidden = true; }
-  function openMenu(id, x, y) {
-    const t = tabsById.get(id);
-    if (!t) return;
-    const items = [
-      ['pin', t.pinned ? 'Unpin tab' : 'Pin tab', { cmd: 'pin', tab: id, pinned: !t.pinned }],
-      ['awake', t.keep_awake ? 'Allow sleeping' : 'Never sleep', { cmd: 'keep_awake', tab: id, on: !t.keep_awake }],
-      null,
-      ['close', 'Close tab', { cmd: 'close', tab: id }],
-    ];
-    menu.replaceChildren(...items.map((item) => {
-      if (!item) return document.createElement('hr');
-      const [kind, label, msg] = item;
-      const b = document.createElement('button');
-      b.setAttribute('role', 'menuitem');
-      b.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
-        + MENU_ICONS[kind] + '</svg>'; // constant markup, never page data
-      b.append(label);
-      b.addEventListener('click', () => { hideMenu(); send(msg); });
-      return b;
-    }));
-    menu.hidden = false;
-    const r = menu.getBoundingClientRect();
-    menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
-    menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
-    menu.querySelector('button').focus();
-  }
-  document.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    const el = e.target.closest('.tab, .pin');
-    if (el) openMenu(Number(el.dataset.id), e.clientX, e.clientY); else hideMenu();
+  $('spaces').addEventListener('click', (e) => {
+    if (e.target.closest('#add-space')) { pendingRename = 'space'; return send({ cmd: 'new_workspace' }); }
+    const chip = e.target.closest('.space');
+    if (chip && Number(chip.dataset.space) !== state.workspace) send({ cmd: 'switch_workspace', workspace: Number(chip.dataset.space) });
   });
-  document.addEventListener('mousedown', (e) => { if (!menu.contains(e.target)) hideMenu(); });
-  document.addEventListener('keydown', (e) => {
-    if (!menu.hidden) {
-      const items = [...menu.querySelectorAll('button')];
-      const i = items.indexOf(document.activeElement);
-      if (e.key === 'Escape') { hideMenu(); e.preventDefault(); }
-      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
-      }
-      return;
-    }
-    const el = document.activeElement && document.activeElement.closest('.tab, .pin');
-    if (el && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) {
+  $('spaces').addEventListener('dblclick', (e) => {
+    const chip = e.target.closest('.space.current');
+    if (chip) renameSpace();
+  });
+  $('spaces').addEventListener('keydown', (e) => {
+    const chips = [...document.querySelectorAll('#spaces button')];
+    const i = chips.indexOf(document.activeElement);
+    if (i >= 0 && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
       e.preventDefault();
-      const r = el.getBoundingClientRect();
-      openMenu(Number(el.dataset.id), r.left + 16, r.bottom);
+      chips[(i + (e.key === 'ArrowRight' ? 1 : chips.length - 1)) % chips.length].focus();
+    } else if (i >= 0 && e.key === 'F2' && chips[i].classList.contains('current')) {
+      e.preventDefault();
+      renameSpace();
     }
   });
-  window.addEventListener('blur', hideMenu);
+
+  // ---- Drag and drop ------------------------------------------------------------
+  // Tabs and pins can be dragged: within the list (and into or out of
+  // groups), onto the pinned area to pin, or onto a workspace to move there.
+
+  let dragId = null;
+  function clearDrop() {
+    for (const el of document.querySelectorAll('.drop-before, .drop-after, .drop-into, .drop-end, .drop')) {
+      el.classList.remove('drop-before', 'drop-after', 'drop-into', 'drop-end', 'drop');
+    }
+  }
+  // Unpinned tabs in display order (collapsed members included).
+  const listOrder = () => state.tabs.filter((t) => !t.pinned);
+
+  // Where a drop at this point would put the tab: {before, group, el, cls}.
+  function dropTarget(e) {
+    const order = listOrder();
+    const row = e.target.closest('#tabs .tab');
+    if (row) {
+      const t = tabsById.get(Number(row.dataset.id));
+      const r = row.getBoundingClientRect();
+      const upper = e.clientY < r.top + r.height / 2;
+      if (upper) return { before: t.id, group: t.group ?? null, el: row, cls: 'drop-before' };
+      const i = order.findIndex((x) => x.id === t.id);
+      const next = order.slice(i + 1).find((x) => x.id !== dragId);
+      return { before: next ? next.id : null, group: t.group ?? null, el: row, cls: 'drop-after' };
+    }
+    const head = e.target.closest('#tabs .group-head');
+    if (head) {
+      const gid = Number(head.dataset.group);
+      const first = order.find((x) => x.group === gid && x.id !== dragId);
+      const r = head.getBoundingClientRect();
+      if (e.clientY < r.top + r.height / 3) return { before: first ? first.id : null, group: null, el: head, cls: 'drop-before' };
+      return { before: first ? first.id : null, group: gid, el: head, cls: 'drop-into' };
+    }
+    if (e.target.closest('#tabs')) return { before: null, group: null, el: $('tabs'), cls: 'drop-end' };
+    return null;
+  }
+
+  document.addEventListener('dragstart', (e) => {
+    const el = e.target.closest && e.target.closest('.tab, .pin');
+    if (!el) return;
+    dragId = Number(el.dataset.id);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('application/x-ferro-tab', String(dragId));
+    el.classList.add('dragging-src');
+    document.body.classList.add('dragging');
+    hideMenu();
+  });
+  document.addEventListener('dragend', () => {
+    dragId = null;
+    clearDrop();
+    document.body.classList.remove('dragging');
+    for (const el of document.querySelectorAll('.dragging-src')) el.classList.remove('dragging-src');
+  });
+  document.addEventListener('dragover', (e) => {
+    if (dragId == null) return;
+    clearDrop();
+    const chip = e.target.closest('.space:not(.current)');
+    const pinZone = e.target.closest('#pinned, #pinned-drop');
+    if (chip) { chip.classList.add('drop'); e.preventDefault(); return; }
+    if (pinZone) { pinZone.classList.add('drop'); e.preventDefault(); return; }
+    const target = dropTarget(e);
+    if (target && target.before !== dragId) { target.el.classList.add(target.cls); e.preventDefault(); }
+  });
+  document.addEventListener('drop', (e) => {
+    if (dragId == null) return;
+    e.preventDefault();
+    const id = dragId;
+    const chip = e.target.closest('.space:not(.current)');
+    const pinZone = e.target.closest('#pinned, #pinned-drop');
+    const t = tabsById.get(id);
+    if (chip) send({ cmd: 'move_to_workspace', tab: id, workspace: Number(chip.dataset.space) });
+    else if (pinZone) { if (t && !t.pinned) send({ cmd: 'pin', tab: id, pinned: true }); }
+    else {
+      const target = dropTarget(e);
+      if (target && target.before !== id) send({ cmd: 'move_tab', tab: id, before: target.before, group: target.group });
+    }
+    clearDrop();
+  });
 
   $('palette').addEventListener('click', () => send({ cmd: 'palette' }));
   $('new-tab').addEventListener('click', () => send({ cmd: 'new_tab' }));

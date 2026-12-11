@@ -33,6 +33,8 @@ pub struct Context {
     pub active_pinned: bool,
     pub active_keep_awake: bool,
     pub devtools_open: bool,
+    /// Workspaces other than the current one: (id, name).
+    pub other_workspaces: Vec<(u64, String)>,
 }
 
 /// One entry, as the command bar page renders it.
@@ -57,6 +59,7 @@ pub struct Item {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Activate(u64),
+    Workspace(u64),
     /// Open this URL in a new tab.
     Open(String),
     Command(Cmd),
@@ -73,6 +76,8 @@ pub enum Cmd {
     ToggleKeepAwake,
     SleepOthers,
     DevTools,
+    NewGroup,
+    NewWorkspace,
 }
 
 struct CommandSpec {
@@ -138,6 +143,18 @@ const COMMANDS: &[CommandSpec] = &[
         keywords: "inspect console developer elements debug",
         hint: "F12",
     },
+    CommandSpec {
+        cmd: Cmd::NewGroup,
+        key: "new_group",
+        keywords: "group organize folder",
+        hint: "",
+    },
+    CommandSpec {
+        cmd: Cmd::NewWorkspace,
+        key: "new_workspace",
+        keywords: "workspace space create profile",
+        hint: "",
+    },
 ];
 
 impl CommandSpec {
@@ -172,6 +189,8 @@ impl CommandSpec {
                     "Open DevTools"
                 }
             }
+            Cmd::NewGroup if tab && !ctx.active_pinned => "Add tab to a new group",
+            Cmd::NewWorkspace => "New workspace",
             _ => return None,
         })
     }
@@ -204,6 +223,18 @@ fn tab_item(t: &PaletteTab) -> Item {
         hint: "Switch to tab".into(),
         host: ui::host_of(&t.url),
         icon: t.state,
+    }
+}
+
+fn workspace_item(id: u64, name: &str) -> Item {
+    Item {
+        id: format!("ws:{id}"),
+        kind: "workspace",
+        title: format!("Switch to {name}"),
+        detail: "Workspace".into(),
+        hint: String::new(),
+        host: String::new(),
+        icon: "workspace",
     }
 }
 
@@ -261,6 +292,13 @@ pub fn results(query: &str, ctx: &Context) -> Vec<Item> {
             scored.push((score, 1, c.item(title)));
         }
     }
+    for (id, name) in &ctx.other_workspaces {
+        let by_name = fuzzy(q, name);
+        let by_word = "workspace".starts_with(&q.to_lowercase()).then_some(15);
+        if let Some(score) = by_name.max(by_word).filter(|s| *s > 0) {
+            scored.push((score, 2, workspace_item(*id, name)));
+        }
+    }
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
 
     let mut items = Vec::with_capacity(MAX_ITEMS + 2);
@@ -299,6 +337,14 @@ pub fn resolve(id: &str, query: &str, ctx: &Context) -> Option<Action> {
             .iter()
             .any(|t| t.id == n)
             .then_some(Action::Activate(n));
+    }
+    if let Some(n) = id.strip_prefix("ws:") {
+        let n: u64 = n.parse().ok()?;
+        return ctx
+            .other_workspaces
+            .iter()
+            .any(|(id, _)| *id == n)
+            .then_some(Action::Workspace(n));
     }
     if let Some(key) = id.strip_prefix("cmd:") {
         let spec = COMMANDS.iter().find(|c| c.key == key)?;
@@ -466,6 +512,26 @@ mod tests {
         assert_eq!(resolve("cmd:back", "", &c), None, "not available");
         assert_eq!(resolve("cmd:rm_rf", "", &c), None);
         assert_eq!(resolve("tab:x", "", &c), None);
+    }
+
+    #[test]
+    fn other_workspaces_can_be_switched_to() {
+        let mut c = ctx();
+        c.other_workspaces = vec![(9, "Work".into())];
+        let items = results("work", &c);
+        assert!(
+            items
+                .iter()
+                .any(|i| i.id == "ws:9" && i.title == "Switch to Work")
+        );
+        assert_eq!(resolve("ws:9", "work", &c), Some(Action::Workspace(9)));
+        assert_eq!(resolve("ws:8", "work", &c), None);
+        assert!(
+            results("new work", &c)
+                .iter()
+                .any(|i| i.id == "cmd:new_workspace")
+        );
+        assert!(results("group", &c).iter().any(|i| i.id == "cmd:new_group"));
     }
 
     #[test]

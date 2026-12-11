@@ -4,7 +4,7 @@
 //! intent (activate, open, close), policy decisions ([`rb_lifecycle::plan`])
 //! and engine events meet. It runs on the engine's UI thread.
 
-use rb_core::{Millis, TabId, TabState, WorkspaceId};
+use rb_core::{GroupId, Millis, TabId, TabState, WorkspaceId};
 use rb_engine::{Command, Engine, EngineError, EngineEvent};
 use rb_lifecycle::{Action, Policy, SystemInfo, plan};
 use rb_tabs::{TabError, TabStore};
@@ -145,6 +145,118 @@ impl<E: Engine> Browser<E> {
             self.activate(next, now)?;
         }
         Ok(next)
+    }
+
+    /// Close several tabs at once (a group). If the active tab is among
+    /// them, the nearest tab left becomes active.
+    pub fn close_tabs(&mut self, ids: &[TabId], now: Millis) -> Result<(), BrowserError> {
+        let mut next = None;
+        for &id in ids {
+            let (tab, candidate) = self.tabs.close(id)?;
+            if tab.state.is_loaded() {
+                self.engine.execute(Command::Close { tab: id })?;
+            }
+            if candidate.is_some() {
+                next = candidate;
+            }
+            // A candidate that is closed later in the loop is no good.
+            next = next.filter(|n| self.tabs.tab(*n).is_ok());
+        }
+        if let Some(next) = next {
+            self.activate(next, now)?;
+        }
+        Ok(())
+    }
+
+    /// Delete a group and close its tabs.
+    pub fn close_group(&mut self, group: GroupId, now: Millis) -> Result<(), BrowserError> {
+        let ws = self.tabs.group(group)?.workspace;
+        let had_active = self.tabs.workspace(ws)?.active;
+        let ids = self.tabs.group_tabs(group)?;
+        self.close_tabs(&ids, now)?;
+        // The active tab was in the group and no neighbour was suggested
+        // after it: show the last tab left, if any.
+        if had_active.is_some_and(|a| ids.contains(&a)) && self.tabs.workspace(ws)?.active.is_none()
+        {
+            if let Some(last) = self.tabs.workspace(ws)?.order.last().copied() {
+                self.activate(last, now)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Leave workspace `from` for `to`: hide what `from` shows and show the
+    /// tab `to` showed last. Returns that tab, or `None` if `to` has no
+    /// tabs (the caller opens one).
+    pub fn switch_workspace(
+        &mut self,
+        from: WorkspaceId,
+        to: WorkspaceId,
+        now: Millis,
+    ) -> Result<Option<TabId>, BrowserError> {
+        let target = self.tabs.workspace(to)?;
+        let show = target.active.or_else(|| target.order.first().copied());
+        if from == to {
+            return Ok(show);
+        }
+        self.hide_active(from, now)?;
+        if let Some(tab) = show {
+            self.activate(tab, now)?;
+        }
+        Ok(show)
+    }
+
+    /// Hide the tab workspace `ws` shows; it stays its remembered tab.
+    fn hide_active(&mut self, ws: WorkspaceId, now: Millis) -> Result<(), BrowserError> {
+        let Some(active) = self.tabs.workspace(ws)?.active else {
+            return Ok(());
+        };
+        if self.tabs.tab(active)?.state == TabState::Active {
+            self.engine.execute(Command::SetVisible {
+                tab: active,
+                visible: false,
+            })?;
+            self.tabs.set_state(active, TabState::Hidden, now)?;
+        }
+        Ok(())
+    }
+
+    /// Delete a workspace and close its tabs. Not the one on screen: switch
+    /// away first.
+    pub fn remove_workspace(&mut self, ws: WorkspaceId) -> Result<(), BrowserError> {
+        for tab in self.tabs.remove_workspace(ws)? {
+            if tab.state.is_loaded() {
+                self.engine.execute(Command::Close { tab: tab.id })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Move a tab to another workspace. If it was on screen, it is hidden
+    /// and its neighbour takes its place.
+    pub fn move_to_workspace(
+        &mut self,
+        id: TabId,
+        to: WorkspaceId,
+        now: Millis,
+    ) -> Result<(), BrowserError> {
+        let from = self.tabs.tab(id)?.workspace;
+        let was_shown = self.tabs.tab(id)?.state == TabState::Active;
+        if was_shown && from != to {
+            self.engine.execute(Command::SetVisible {
+                tab: id,
+                visible: false,
+            })?;
+            self.tabs.set_state(id, TabState::Hidden, now)?;
+        }
+        if let Some(next) = self.tabs.move_to_workspace(id, to)? {
+            if was_shown {
+                self.activate(next, now)?;
+            } else {
+                self.tabs.remember_active(from, next)?;
+            }
+        }
+        Ok(())
     }
 
     /// "Never sleep this tab". Turning it on also wakes the tab if it is
@@ -289,6 +401,68 @@ mod tests {
         );
         let ws = b.add_workspace("Main");
         (b, ws)
+    }
+
+    #[test]
+    fn switching_workspaces_hides_one_and_shows_the_other() {
+        let (mut b, main) = browser();
+        let work = b.add_workspace("Work");
+        let a = b.open(main, "https://a.example/", Millis::ZERO).unwrap();
+        b.activate(a, Millis::ZERO).unwrap();
+        // An empty workspace: nothing to show, and a is hidden.
+        assert_eq!(b.switch_workspace(main, work, Millis(1)).unwrap(), None);
+        assert_eq!(b.tabs().tab(a).unwrap().state, TabState::Hidden);
+        assert!(!b.engine().views[&a].visible);
+        let w = b.open(work, "https://w.example/", Millis(2)).unwrap();
+        b.activate(w, Millis(2)).unwrap();
+        // Back: a shows again, without a reload, and w is hidden.
+        assert_eq!(b.switch_workspace(work, main, Millis(3)).unwrap(), Some(a));
+        assert!(b.engine().views[&a].visible);
+        assert!(!b.engine().views[&w].visible);
+        assert_eq!(b.stats().reloads, 2);
+        // Hidden tabs of other workspaces still go to sleep.
+        b.tick(&SystemInfo {
+            now: Millis::from_mins(30),
+            ..Default::default()
+        });
+        assert_eq!(b.tabs().tab(w).unwrap().state, TabState::Frozen);
+        // Removing the other workspace closes its views.
+        b.remove_workspace(work).unwrap();
+        assert!(!b.engine().views.contains_key(&w));
+    }
+
+    #[test]
+    fn moving_the_shown_tab_away_shows_its_neighbour() {
+        let (mut b, main) = browser();
+        let work = b.add_workspace("Work");
+        let a = b.open(main, "https://a.example/", Millis::ZERO).unwrap();
+        let c = b.open(main, "https://c.example/", Millis::ZERO).unwrap();
+        b.activate(a, Millis::ZERO).unwrap();
+        b.activate(c, Millis(1)).unwrap();
+        b.move_to_workspace(c, work, Millis(2)).unwrap();
+        assert_eq!(b.tabs().workspace(main).unwrap().active, Some(a));
+        assert!(b.engine().views[&a].visible);
+        assert!(!b.engine().views[&c].visible);
+        assert_eq!(b.tabs().tab(c).unwrap().workspace, work);
+    }
+
+    #[test]
+    fn closing_a_group_closes_its_tabs_and_shows_another() {
+        let (mut b, ws) = browser();
+        let a = b.open(ws, "https://a.example/", Millis::ZERO).unwrap();
+        let g1 = b.open(ws, "https://g1.example/", Millis::ZERO).unwrap();
+        let g2 = b.open(ws, "https://g2.example/", Millis::ZERO).unwrap();
+        let g = b.tabs_mut().add_group(ws, "G", 0).unwrap();
+        b.tabs_mut().set_group(g1, Some(g)).unwrap();
+        b.tabs_mut().set_group(g2, Some(g)).unwrap();
+        b.activate(g1, Millis::ZERO).unwrap();
+        b.activate(g2, Millis(1)).unwrap();
+        b.close_group(g, Millis(2)).unwrap();
+        assert!(b.tabs().group(g).is_err());
+        assert!(b.tabs().tab(g1).is_err() && b.tabs().tab(g2).is_err());
+        assert!(b.engine().views.keys().all(|t| *t == a));
+        assert_eq!(b.tabs().workspace(ws).unwrap().active, Some(a));
+        assert!(b.engine().views[&a].visible);
     }
 
     #[test]

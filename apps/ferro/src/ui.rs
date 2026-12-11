@@ -26,7 +26,46 @@ pub struct UiState {
     /// DevTools is open for the active tab.
     pub devtools: bool,
     pub tabs: Vec<UiTab>,
+    /// The groups of the current workspace.
+    pub groups: Vec<UiGroup>,
+    /// The workspace on screen, and all of them in order.
+    pub workspace: u64,
+    pub workspaces: Vec<UiWorkspace>,
     pub memory: UiMemory,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiGroup {
+    pub id: u64,
+    pub name: String,
+    /// Index into the page's group colours (`GROUP_COLORS`).
+    pub color: u8,
+    pub collapsed: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiWorkspace {
+    pub id: u64,
+    pub name: String,
+    pub tabs: usize,
+}
+
+/// How many group colours the UI pages define.
+pub const GROUP_COLORS: u8 = 8;
+/// Longest group or workspace name kept.
+pub const MAX_NAME_CHARS: usize = 40;
+
+/// A user-typed name: one line, trimmed, at most `MAX_NAME_CHARS`.
+pub fn clean_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_NAME_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -42,6 +81,7 @@ pub struct UiTab {
     pub pinned: bool,
     /// The user asked for this tab never to be put to sleep.
     pub keep_awake: bool,
+    pub group: Option<u64>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -52,6 +92,8 @@ pub struct UiMemory {
     pub live: usize,
     pub frozen: usize,
     pub sleeping: usize,
+    /// Loaded tabs not on screen (what "Sleep other tabs" would freeze).
+    pub hidden: usize,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -98,6 +140,58 @@ pub enum UiCommand {
     KeepAwake {
         tab: u64,
         on: bool,
+    },
+    SwitchWorkspace {
+        workspace: u64,
+    },
+    NewWorkspace,
+    /// The sidebar wants the keyboard (a name field opened).
+    FocusSidebar,
+    RenameWorkspace {
+        workspace: u64,
+        name: String,
+    },
+    /// Delete a workspace and close its tabs (the page asks first).
+    DeleteWorkspace {
+        workspace: u64,
+    },
+    MoveToWorkspace {
+        tab: u64,
+        workspace: u64,
+    },
+    /// Put a tab in a new group.
+    NewGroup {
+        tab: u64,
+    },
+    /// Put a tab in an existing group, or take it out of its group.
+    SetGroup {
+        tab: u64,
+        group: Option<u64>,
+    },
+    RenameGroup {
+        group: u64,
+        name: String,
+    },
+    GroupColor {
+        group: u64,
+        color: u8,
+    },
+    CollapseGroup {
+        group: u64,
+        collapsed: bool,
+    },
+    /// Delete a group, keeping its tabs.
+    Ungroup {
+        group: u64,
+    },
+    CloseGroup {
+        group: u64,
+    },
+    /// Drag and drop in the tab list: before `before` (or last), in `group`.
+    MoveTab {
+        tab: u64,
+        before: Option<u64>,
+        group: Option<u64>,
     },
 }
 
@@ -245,8 +339,32 @@ mod tests {
                 q: "ru".into()
             }
         );
+        assert_eq!(
+            parse_command(r#"{"cmd":"move_tab","tab":2,"before":null,"group":7}"#).unwrap(),
+            UiCommand::MoveTab {
+                tab: 2,
+                before: None,
+                group: Some(7)
+            }
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"set_group","tab":2,"group":null}"#).unwrap(),
+            UiCommand::SetGroup {
+                tab: 2,
+                group: None
+            }
+        );
+        assert!(parse_command(r#"{"cmd":"group_color","group":1,"color":300}"#).is_err());
         assert!(parse_command(r#"{"cmd":"rm_rf"}"#).is_err());
         assert!(parse_command("not json").is_err());
+    }
+
+    #[test]
+    fn names_are_one_trimmed_line() {
+        assert_eq!(clean_name("  Work\n stuff "), "Work  stuff");
+        assert_eq!(clean_name(&"x".repeat(100)).chars().count(), MAX_NAME_CHARS);
+        assert_eq!(clean_name("\t"), "");
+        assert_eq!(clean_name("Ünïcødé ✓"), "Ünïcødé ✓");
     }
 
     #[test]
@@ -316,6 +434,19 @@ mod tests {
                 saved_fields: 0,
                 pinned: false,
                 keep_awake: false,
+                group: Some(3),
+            }],
+            groups: vec![UiGroup {
+                id: 3,
+                name: "Docs".into(),
+                color: 1,
+                collapsed: false,
+            }],
+            workspace: 1,
+            workspaces: vec![UiWorkspace {
+                id: 1,
+                name: "Main".into(),
+                tabs: 1,
             }],
             memory: UiMemory {
                 bytes: None,
@@ -323,6 +454,7 @@ mod tests {
                 live: 1,
                 frozen: 0,
                 sleeping: 0,
+                hidden: 0,
             },
         };
         let json = serde_json::to_string(&state).unwrap();

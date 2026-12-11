@@ -156,6 +156,7 @@ pub fn restore(session: &Session, now: Millis) -> Restored {
             .iter()
             .filter_map(|g| {
                 let id = store.add_group(ws, g.name.clone(), g.color).ok()?;
+                store.group_mut(id).ok()?.collapsed = g.collapsed;
                 Some(id)
             })
             .collect();

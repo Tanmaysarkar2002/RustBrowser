@@ -1,0 +1,96 @@
+// Checks the sidebar page on its own in headless Chromium: rendering,
+// menus, renaming and drag and drop, by the messages it sends to the core.
+// Run: node apps/ferro/ui-tests/sidebar.js   (needs the `playwright` package)
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+const html = fs.readFileSync(path.join(__dirname, '../src/ui/sidebar.html'), 'utf8').replace('%RB_UI_PREFIX%', 'rb-ui:');
+const tab = (id, title, o = {}) => ({ id, title, host: title.toLowerCase().replace(/ /g, '') + '.com', state: 'hidden', audible: false, saved_fields: 0, pinned: false, keep_awake: false, group: null, ...o });
+const state = (o = {}) => ({
+  active: 2, url: '', can_back: false, can_forward: false, blocked: 0, shields: false, devtools: false,
+  tabs: [tab(1, 'Mail', { pinned: true }), tab(2, 'Rust Docs', { group: 10, state: 'active' }), tab(3, 'Crates', { group: 10 }),
+         tab(4, 'News'), tab(5, 'Figma', { group: 11, state: 'frozen' }), tab(6, 'Blog')],
+  groups: [{ id: 10, name: 'Rust', color: 1, collapsed: false }, { id: 11, name: '', color: 4, collapsed: true }],
+  workspace: 100, workspaces: [{ id: 100, name: 'Main', tabs: 6 }, { id: 101, name: 'Work', tabs: 3 }],
+  memory: { bytes: 5e8, system_bytes: 16e9, live: 3, frozen: 1, sleeping: 2, hidden: 2 }, ...o });
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 260, height: 700 }, deviceScaleFactor: 2 });
+  const sent = [];
+  p.on('console', (m) => { const t = m.text(); if (t.startsWith('rb-ui:')) sent.push(JSON.parse(t.slice(6))); });
+  p.on('pageerror', (e) => { console.log('PAGE ERROR', e.message); process.exitCode = 1; });
+  await p.setContent(html);
+  await p.evaluate((s) => rb.render(s), state());
+  const last = () => JSON.stringify(sent.filter((m) => m.cmd !== 'focus_sidebar').pop());
+  let failed = 0;
+  const check = (name, cond) => {
+    if (!cond) failed++;
+    console.log((cond ? 'ok   ' : 'FAIL ') + name + (cond ? '' : ' -> ' + last()));
+  };
+  // Structure
+  check('group header rendered', await p.locator('.group-head .gname', { hasText: 'Rust' }).count() === 1);
+  check('unnamed group label', await p.locator('.gname.unnamed').textContent() === 'Unnamed group');
+  check('collapsed members hidden', !(await p.locator('.tab[data-id="5"]').isVisible()));
+  check('workspace chips', await p.locator('.space').count() === 2);
+  // Collapse click
+  await p.click('.group-head[data-group="10"] .gname');
+  check('collapse', last() === JSON.stringify({ cmd: 'collapse_group', group: 10, collapsed: true }));
+  // Switch workspace
+  await p.click('.space[data-space="101"]');
+  check('switch workspace', last() === JSON.stringify({ cmd: 'switch_workspace', workspace: 101 }));
+  // Tab menu
+  await p.click('.tab[data-id="4"]', { button: 'right' });
+  const labels = await p.locator('#menu button').allTextContents();
+  check('tab menu items', labels.includes('Add to new group') && labels.includes('Add to Rust') && labels.includes('Add to Unnamed group') && labels.includes('Move to Work'));
+  await p.locator('#menu button', { hasText: 'Add to new group' }).click();
+  check('new group msg', last() === JSON.stringify({ cmd: 'new_group', tab: 4 }));
+  // Core answers with a new group: rename field opens.
+  const s2 = state();
+  s2.groups.push({ id: 12, name: '', color: 2, collapsed: false });
+  s2.tabs[3].group = 12;
+  await p.evaluate((s) => rb.render(s), s2);
+  check('rename field opens for new group', await p.locator('input.rename').count() === 1);
+  await p.keyboard.type('Reading');
+  await p.keyboard.press('Enter');
+  check('rename msg', last() === JSON.stringify({ cmd: 'rename_group', group: 12, name: 'Reading' }));
+  // Group menu, colour
+  await p.click('.group-head[data-group="10"]', { button: 'right' });
+  await p.click('#menu .swatch[aria-label="Green"]');
+  check('colour msg', last() === JSON.stringify({ cmd: 'group_color', group: 10, color: 4 }));
+  // Drag News(4) above Crates(3) -> into group 10 before 3
+  await p.evaluate((s) => rb.render(s), state());
+  await p.dragAndDrop('.tab[data-id="4"]', '.tab[data-id="3"]', { targetPosition: { x: 50, y: 4 } });
+  check('drag into group', last() === JSON.stringify({ cmd: 'move_tab', tab: 4, before: 3, group: 10 }));
+  // Drag Crates(3) to bottom half of Blog(6) -> end, ungrouped
+  await p.dragAndDrop('.tab[data-id="3"]', '.tab[data-id="6"]', { targetPosition: { x: 50, y: 30 } });
+  check('drag out to end', last() === JSON.stringify({ cmd: 'move_tab', tab: 3, before: null, group: null }));
+  // Drag Blog onto Work chip
+  await p.dragAndDrop('.tab[data-id="6"]', '.space[data-space="101"]');
+  check('drag to workspace', last() === JSON.stringify({ cmd: 'move_to_workspace', tab: 6, workspace: 101 }));
+  // Drag News onto pinned grid
+  await p.dragAndDrop('.tab[data-id="4"]', '.pin[data-id="1"]');
+  check('drag to pin', last() === JSON.stringify({ cmd: 'pin', tab: 4, pinned: true }));
+  // Workspace delete asks first
+  await p.click('.space[data-space="101"]', { button: 'right' });
+  await p.locator('#menu button', { hasText: 'Delete workspace…' }).click();
+  check('delete confirm shown', (await p.locator('#menu .note').textContent()).includes('close its 3 tabs'));
+  const n = sent.length;
+  await p.locator('#menu button', { hasText: 'Cancel' }).click();
+  check('cancel sends nothing', sent.length === n);
+  // New workspace -> rename
+  await p.click('#add-space');
+  check('new workspace msg', last() === JSON.stringify({ cmd: 'new_workspace' }));
+  const s3 = state({ workspace: 102, workspaces: [...state().workspaces, { id: 102, name: 'Space 3', tabs: 1 }], tabs: [tab(9, 'New tab', { state: 'active' })], groups: [], active: 9 });
+  await p.evaluate((s) => rb.render(s), s3);
+  check('rename field for new workspace', await p.locator('#space-name input.rename').count() === 1);
+  await p.keyboard.type('Travel'); await p.keyboard.press('Enter');
+  check('workspace rename msg', last() === JSON.stringify({ cmd: 'rename_workspace', workspace: 102, name: 'Travel' }));
+  // Keyboard: group header Enter toggles
+  await p.evaluate((s) => rb.render(s), state());
+  await p.focus('.tab[data-id="2"]');
+  await p.keyboard.press('ArrowUp');
+  await p.keyboard.press('Enter');
+  check('keyboard collapse', last() === JSON.stringify({ cmd: 'collapse_group', group: 10, collapsed: true }));
+  await b.close();
+  if (failed) process.exitCode = 1;
+})();
