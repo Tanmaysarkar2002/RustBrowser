@@ -18,6 +18,9 @@
 //! This crate has no `unsafe` of its own: the `cef` crate wraps the C API.
 //! It is still the only crate allowed to depend on `cef` (ADR 0002).
 
+mod audio;
+
+use audio::AudioTracker;
 use cef::*;
 use rb_core::TabId;
 use rb_engine::{Command, Engine, EngineError, EngineEvent, RendererGoneReason};
@@ -137,6 +140,8 @@ pub struct CefEngine {
     devtools_message_id: i32,
     /// Per-tab CDP result observers; dropping a registration unregisters it.
     cdp_observers: HashMap<TabId, Registration>,
+    /// Per-tab audible state, shared with the tab's CDP observer.
+    audio: HashMap<TabId, Arc<Mutex<AudioTracker>>>,
 }
 
 impl std::fmt::Debug for CefEngine {
@@ -158,6 +163,7 @@ impl CefEngine {
             style,
             devtools_message_id: 0,
             cdp_observers: HashMap::new(),
+            audio: HashMap::new(),
         }
     }
 
@@ -183,7 +189,8 @@ impl CefEngine {
     ) -> Result<(), EngineError> {
         let host = self.host(tab)?;
         if let std::collections::hash_map::Entry::Vacant(slot) = self.cdp_observers.entry(tab) {
-            let mut observer = CdpLog::new(tab);
+            let tracker = self.audio.entry(tab).or_default().clone();
+            let mut observer = CdpObserver::new(tab, self.shared.clone(), tracker);
             if let Some(registration) = host.add_dev_tools_message_observer(Some(&mut observer)) {
                 slot.insert(registration);
             }
@@ -247,6 +254,7 @@ impl CefEngine {
     fn remove_view(&mut self, tab: TabId) -> Result<(), EngineError> {
         let bv = self.views.remove(&tab).ok_or(EngineError::NoView(tab))?;
         self.cdp_observers.remove(&tab);
+        self.audio.remove(&tab);
         self.shared.blocked_map().remove(&tab);
         if let Some(host) = bv.browser().and_then(|b| b.host()) {
             // Force: skip beforeunload. The planner never discards tabs that registered one.
@@ -326,7 +334,28 @@ impl Engine for CefEngine {
     }
 
     fn drain_events(&mut self) -> Vec<EngineEvent> {
-        std::mem::take(&mut *self.shared.events.lock().unwrap_or_else(|e| e.into_inner()))
+        let events =
+            std::mem::take(&mut *self.shared.events.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut events = events;
+        let now = std::time::Instant::now();
+        for (tab, tracker) in &self.audio {
+            if let Some(audible) = tracker.lock().unwrap_or_else(|e| e.into_inner()).poll(now) {
+                debug!(%tab, audible, "audible changed (quiet grace over)");
+                events.push(EngineEvent::AudibleChanged { tab: *tab, audible });
+            }
+        }
+        for event in &events {
+            if let EngineEvent::ViewCreated { tab } = event {
+                // Audible detection (see audio.rs). The domains stay enabled
+                // across navigations of this browser.
+                for domain in ["WebAudio.enable", "Media.enable"] {
+                    if let Err(e) = self.cdp(*tab, domain, &[]) {
+                        warn!(%tab, error = %e, "could not enable {domain}");
+                    }
+                }
+            }
+        }
+        events
     }
 }
 
@@ -335,10 +364,13 @@ impl Engine for CefEngine {
 // a browser-id lookup table.
 // ---------------------------------------------------------------------------
 
-// CDP commands are fire-and-forget; failures only show up here.
+// CDP results (fire-and-forget commands: failures only show up here) and
+// events (audible detection).
 wrap_dev_tools_message_observer! {
-    struct CdpLog {
+    struct CdpObserver {
         tab: TabId,
+        shared: Arc<Shared>,
+        audio: Arc<Mutex<AudioTracker>>,
     }
 
     impl DevToolsMessageObserver {
@@ -354,6 +386,23 @@ wrap_dev_tools_message_observer! {
                 warn!(tab = %self.tab, message_id, result = %text, "CDP method failed");
             } else {
                 debug!(tab = %self.tab, message_id, result = %text, "CDP method ok");
+            }
+        }
+
+        fn on_dev_tools_event(&self, _browser: Option<&mut Browser>, method: Option<&CefString>, params: Option<&[u8]>) {
+            let Some(method) = method.map(|m| m.to_string()) else { return };
+            if !(method.starts_with("WebAudio.") || method.starts_with("Media.")) {
+                return;
+            }
+            let params = params
+                .and_then(|p| serde_json::from_slice::<serde_json::Value>(p).ok())
+                .unwrap_or_default();
+            debug!(tab = %self.tab, %method, "CDP event");
+            tracing::trace!(tab = %self.tab, %params, "CDP event params");
+            let change = self.audio.lock().unwrap_or_else(|e| e.into_inner()).on_event(&method, &params, std::time::Instant::now());
+            if let Some(audible) = change {
+                debug!(tab = %self.tab, audible, "audible changed");
+                self.shared.push(EngineEvent::AudibleChanged { tab: self.tab, audible });
             }
         }
     }
@@ -394,10 +443,6 @@ wrap_client! {
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
             Some(TabKeys::new(self.shared.clone()))
-        }
-
-        fn audio_handler(&self) -> Option<AudioHandler> {
-            Some(TabAudio::new(self.tab, self.shared.clone()))
         }
     }
 }
@@ -516,23 +561,6 @@ wrap_display_handler! {
             if let Some(title) = title {
                 self.shared.push(EngineEvent::TitleChanged { tab: self.tab, title: title.to_string() });
             }
-        }
-    }
-}
-
-wrap_audio_handler! {
-    struct TabAudio {
-        tab: TabId,
-        shared: Arc<Shared>,
-    }
-
-    impl AudioHandler {
-        fn on_audio_stream_started(&self, _browser: Option<&mut Browser>, _params: Option<&AudioParameters>, _channels: i32) {
-            self.shared.push(EngineEvent::AudibleChanged { tab: self.tab, audible: true });
-        }
-
-        fn on_audio_stream_stopped(&self, _browser: Option<&mut Browser>) {
-            self.shared.push(EngineEvent::AudibleChanged { tab: self.tab, audible: false });
         }
     }
 }

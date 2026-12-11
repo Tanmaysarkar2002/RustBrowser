@@ -17,6 +17,7 @@ rb-engine.workspace = true
 rb-privacy.workspace = true
 cef.workspace = true
 tracing.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

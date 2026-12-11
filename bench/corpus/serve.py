@@ -53,7 +53,8 @@ PAGES = {
     "/": page("Corpus index", "<ul>" + "".join(
         f'<li><a href="{p}">{p}</a></li>' for p in
         ["/article.html", "/dom-heavy.html", "/js-heap.html", "/js-garbage.html",
-         "/images.html", "/busy.html", "/form.html", "/ads.html"]) + "</ul>"),
+         "/images.html", "/busy.html", "/form.html", "/ads.html",
+         "/webaudio.html", "/audio.html"]) + "</ul>"),
     "/article.html": page("Light article", LOREM * 40),
     "/dom-heavy.html": page("DOM-heavy page", "<div id=root></div>", """
 const root = document.getElementById('root');
@@ -97,6 +98,26 @@ for (let i = 0; i < 12; i++) {
 // A page that keeps the CPU busy with timers, like a live dashboard.
 let n = 0;
 setInterval(() => { let a = 0; for (let i = 0; i < 2e6; i++) a += Math.sqrt(i); n++; document.getElementById('s').textContent = n; }, 50);"""),
+    "/webaudio.html": page("Web Audio tone", "<button id=b style='font-size:24px;padding:20px 40px'>Play tone</button><p id=s>stopped</p>", """
+let ctx;
+document.getElementById('b').onclick = () => {
+  if (ctx) { ctx.close(); ctx = null; document.getElementById('s').textContent = 'stopped'; return; }
+  ctx = new AudioContext();
+  const osc = ctx.createOscillator(), gain = ctx.createGain();
+  gain.gain.value = 0.02; osc.connect(gain).connect(ctx.destination); osc.start();
+  document.getElementById('s').textContent = 'playing (' + ctx.state + ')';
+};"""),
+    "/audio.html": page("Audio element", "<button id=b style='font-size:24px;padding:20px 40px'>Play audio</button><audio id=a loop></audio>", """
+// One second of a quiet 440 Hz tone as a WAV blob: no network needed.
+const rate = 8000, n = rate, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+const str = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.sin(2 * Math.PI * 440 * i / rate) * 600, true);
+const a = document.getElementById('a');
+a.src = URL.createObjectURL(new Blob([buf], {type: 'audio/wav'}));
+document.getElementById('b').onclick = () => (a.paused ? a.play() : a.pause());"""),
     "/form.html": page("Form with unsaved work",
         '<label>Title <input id=t name=title></label><br><label>Notes<br>'
         '<textarea id=n name=notes rows=8 cols=60></textarea></label>'),

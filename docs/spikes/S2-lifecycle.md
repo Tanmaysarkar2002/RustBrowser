@@ -52,6 +52,12 @@ Every measured page received exactly one `freeze` and one `resume` event. Heartb
 5. **Our discard is invisible to the page.** After restore, `document.wasDiscarded` is `false`, because to Chromium this is a fresh load. Form contents are lost (`form.html` came back empty). So the zero-state-loss promise depends entirely on our own snapshot and restore. **This is now the critical path for memory savings.**
 6. **Hidden tabs are already throttled by Chromium.** Their timers fire about once per second (Chromium's background timer throttling). The busy page uses about 7% of a core while visible and about 1.2% while hidden; freezing takes it to about 0.8%. The extra saving comes from freezing many tabs, and on battery.
 
+7. **CEF's `AudioHandler` cannot detect audible tabs.** It is a capture API: CEF mutes the browser's own output while capturing, and our handler never accepted a capture, so it never fired. Found on a real site (tanmaysarkar.dev, which has an engine sound): Ferro froze a tab that was playing audio.
+   - Replaced by the CDP `WebAudio` and `Media` domains, enabled per tab: a running Web Audio context or a playing media element marks the tab audible.
+   - The media log has no clean play/pause pair. Playback shows as `kPipelineStateChange → kPlaying`, and a looping track sends `kEnded` then `kPlaying` on every loop. Once a tab is hidden, those can arrive in separate batches.
+   - So a tab stays audible for 15 s after its sound stops, like Chromium's "recently audible" state (`crates/rb-engine-cef/src/audio.rs`, unit-tested).
+   - **Verified:** a Web Audio page, an `<audio>` loop and the real site all stayed awake through "Sleep other tabs". A stopped tab became freezable after the grace period.
+
 ## What changed because of S2
 
 - `Command::Freeze` now runs GC, then freezes. The purge has been removed (`crates/rb-engine-cef`).
