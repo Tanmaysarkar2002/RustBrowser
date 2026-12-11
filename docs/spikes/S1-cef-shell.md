@@ -50,6 +50,9 @@ Open questions, each to be answered with evidence (screenshots, logs, numbers):
 ## Known gaps (planned)
 
 - Windows (needs the `bootstrap.exe` sandbox host) and macOS (needs helper app bundles and NSApplication setup). The binary refuses to run there rather than run unsandboxed.
+- **Window layout:** sidebar (tabs, memory) on the left; on the right, a toolbar (back/forward/reload, address bar with security indicator and shields count; Ctrl+L focuses it) above the tab content.
+  - Sidebar and toolbar are two small UI views fed the same state.
+  - The second view cost about 11 MB PSS.
 - **UI bridge: done (interim channel).**
   - Core → UI: on every change, the shell sends the whole sidebar state to the page as JSON (`rb.render(...)`).
   - UI → core: the page sends typed commands (`console.debug("rb-ui:" + json)`). Only the UI view's own client reads them, so web pages in tabs can't send commands.

@@ -42,6 +42,8 @@ pub enum Shortcut {
     Reload,
     /// Freeze every hidden tab now (demo of the lifecycle path).
     SleepOthers,
+    /// Move focus to the address bar (Ctrl+L).
+    FocusAddress,
 }
 
 /// State shared with handlers that may run on any CEF thread.
@@ -692,8 +694,9 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
         (0x57, false) => Some(Shortcut::CloseTab), // W
         (0x09, false) => Some(Shortcut::NextTab),  // Tab
         (0x09, true) => Some(Shortcut::PreviousTab),
-        (0x52, false) => Some(Shortcut::Reload),     // R
-        (0x53, true) => Some(Shortcut::SleepOthers), // Shift+S
+        (0x52, false) => Some(Shortcut::Reload),       // R
+        (0x53, true) => Some(Shortcut::SleepOthers),   // Shift+S
+        (0x4C, false) => Some(Shortcut::FocusAddress), // L
         _ => None,
     }
 }
@@ -711,6 +714,10 @@ mod tests {
         assert_eq!(
             shortcut_for(EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN, 0x09),
             Some(Shortcut::PreviousTab)
+        );
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x4C),
+            Some(Shortcut::FocusAddress)
         );
         assert_eq!(shortcut_for(0, 0x54), None);
         assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x41), None);

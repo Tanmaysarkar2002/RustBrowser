@@ -23,6 +23,8 @@ const PLAN_EVERY_TICKS: u32 = 30;
 /// Sample memory (for the sidebar meter and the planner) every N ticks.
 const MEMORY_EVERY_TICKS: u32 = 5;
 const SIDEBAR_HTML: &str = include_str!("ui/sidebar.html");
+const TOOLBAR_HTML: &str = include_str!("ui/toolbar.html");
+const TOOLBAR_HEIGHT: i32 = 48;
 
 struct Config {
     urls: Vec<String>,
@@ -37,7 +39,9 @@ struct Config {
 /// Everything the shell owns. Lives on CEF's UI thread only.
 struct Shell {
     browser: Browser<CefEngine>,
+    /// The sidebar (tabs, memory) and the toolbar (navigation, address).
     ui: BrowserView,
+    toolbar: BrowserView,
     window: Window,
     workspace: WorkspaceId,
     home: String,
@@ -260,13 +264,18 @@ impl Shell {
         if json == self.ui_sent {
             return;
         }
-        let Some(frame) = self.ui.browser().and_then(|b| b.main_frame()) else {
-            return;
-        };
         // JSON is a valid JS expression; titles are rendered with textContent.
-        let code = format!("window.rb && rb.render({json});");
-        frame.execute_java_script(Some(&CefString::from(code.as_str())), None, 0);
+        // A page that has not loaded yet skips this and asks again with `ready`.
+        self.run_in_ui(&format!("window.rb && rb.render({json});"));
         self.ui_sent = json;
+    }
+
+    fn run_in_ui(&self, code: &str) {
+        for view in [&self.ui, &self.toolbar] {
+            if let Some(frame) = view.browser().and_then(|b| b.main_frame()) {
+                frame.execute_java_script(Some(&CefString::from(code)), None, 0);
+            }
+        }
     }
 
     fn handle_ui(&mut self, body: &str) {
@@ -415,6 +424,14 @@ impl Shell {
                 info!(frozen = n, "slept hidden tabs");
                 Ok(())
             }
+            Shortcut::FocusAddress => {
+                View::from(&self.toolbar).request_focus();
+                if let Some(frame) = self.toolbar.browser().and_then(|b| b.main_frame()) {
+                    let code = CefString::from("window.rb && rb.focusAddress();");
+                    frame.execute_java_script(Some(&code), None, 0);
+                }
+                Ok(())
+            }
         };
         if let Err(e) = result {
             warn!(?shortcut, error = %e, "shortcut failed");
@@ -509,6 +526,21 @@ fn schedule_tick() {
     post_delayed_task(ThreadId::UI, Some(&mut task), TICK_MS);
 }
 
+/// A browser-UI view (Alloy style, our own page, the UI client).
+fn create_ui_view(shared: &Arc<Shared>, html: &str, size: Size) -> Option<BrowserView> {
+    let mut client = rb_engine_cef::ui_client(shared.clone());
+    let mut delegate = UiViewDelegate::new(size.width, size.height);
+    let url = data_url(&html.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX));
+    browser_view_create(
+        Some(&mut client),
+        Some(&CefString::from(url.as_str())),
+        Some(&BrowserSettings::default()),
+        None,
+        None,
+        Some(&mut delegate),
+    )
+}
+
 fn build_window(window: Window) {
     let Some(config) = CONFIG.with(|c| c.borrow_mut().take()) else {
         return;
@@ -522,23 +554,46 @@ fn build_window(window: Window) {
 
     let shields = config.privacy.is_some();
     let shared = Shared::new(config.privacy, on_shortcut, on_ui_message);
-    let mut ui_client = rb_engine_cef::ui_client(shared.clone());
-    let mut ui_delegate = UiViewDelegate::new();
-    let Some(ui) = browser_view_create(
-        Some(&mut ui_client),
-        Some(&CefString::from(
-            data_url(&SIDEBAR_HTML.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX)).as_str(),
-        )),
-        Some(&BrowserSettings::default()),
-        None,
-        None,
-        Some(&mut ui_delegate),
+    let Some(ui) = create_ui_view(
+        &shared,
+        SIDEBAR_HTML,
+        Size {
+            width: UI_WIDTH,
+            height: 600,
+        },
     ) else {
-        error!("could not create the UI view");
+        error!("could not create the sidebar view");
         return;
     };
     let mut ui_view = View::from(&ui);
     window.add_child_view(Some(&mut ui_view));
+
+    // Right column: toolbar above the tab content.
+    let Some(column) = panel_create(None) else {
+        error!("could not create the content column");
+        return;
+    };
+    let column_layout = column.set_to_box_layout(Some(&BoxLayoutSettings {
+        horizontal: 0,
+        cross_axis_alignment: AxisAlignment::STRETCH,
+        ..Default::default()
+    }));
+    let mut column_view = View::from(&column);
+    window.add_child_view(Some(&mut column_view));
+
+    let Some(toolbar) = create_ui_view(
+        &shared,
+        TOOLBAR_HTML,
+        Size {
+            width: 600,
+            height: TOOLBAR_HEIGHT,
+        },
+    ) else {
+        error!("could not create the toolbar view");
+        return;
+    };
+    let mut toolbar_view = View::from(&toolbar);
+    column.add_child_view(Some(&mut toolbar_view));
 
     let Some(content) = panel_create(None) else {
         error!("could not create the content panel");
@@ -546,10 +601,14 @@ fn build_window(window: Window) {
     };
     content.set_to_fill_layout();
     let mut content_view = View::from(&content);
-    window.add_child_view(Some(&mut content_view));
+    column.add_child_view(Some(&mut content_view));
 
     if let Some(layout) = layout {
         layout.set_flex_for_view(Some(&mut ui_view), 0);
+        layout.set_flex_for_view(Some(&mut column_view), 1);
+    }
+    if let Some(layout) = column_layout {
+        layout.set_flex_for_view(Some(&mut toolbar_view), 0);
         layout.set_flex_for_view(Some(&mut content_view), 1);
     }
 
@@ -559,6 +618,7 @@ fn build_window(window: Window) {
     let mut app = Shell {
         browser,
         ui,
+        toolbar,
         window: window.clone(),
         workspace,
         home: config.home,
@@ -684,11 +744,13 @@ wrap_window_delegate! {
                 let Some(app) = app.as_ref() else { return 1 };
                 // Repeated by the tick task until every browser is ready.
                 let tabs_ready = app.browser.engine().try_close_all();
-                let ui_ready = app
-                    .ui
-                    .browser()
-                    .and_then(|b| b.host())
-                    .is_none_or(|h| h.try_close_browser() != 0);
+                let mut ui_ready = true;
+                for view in [&app.ui, &app.toolbar] {
+                    ui_ready &= view
+                        .browser()
+                        .and_then(|b| b.host())
+                        .is_none_or(|h| h.try_close_browser() != 0);
+                }
                 debug!(tabs_ready, ui_ready, "can_close");
                 i32::from(tabs_ready && ui_ready)
             })
@@ -706,11 +768,14 @@ wrap_window_delegate! {
 }
 
 wrap_browser_view_delegate! {
-    struct UiViewDelegate {}
+    struct UiViewDelegate {
+        width: i32,
+        height: i32,
+    }
 
     impl ViewDelegate {
         fn preferred_size(&self, _view: Option<&mut View>) -> Size {
-            Size { width: UI_WIDTH, height: 600 }
+            Size { width: self.width, height: self.height }
         }
     }
 
