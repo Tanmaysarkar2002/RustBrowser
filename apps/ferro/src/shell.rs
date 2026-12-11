@@ -61,8 +61,15 @@ struct Config {
 struct Shell {
     browser: Browser<CefEngine>,
     /// The sidebar (tabs, memory) and the toolbar (navigation, address).
+    /// The toolbar and the command bar are child windows of the sidebar's
+    /// page, so all three share one renderer process; they arrive once the
+    /// sidebar has loaded (see `open_ui_children`).
     ui: BrowserView,
-    toolbar: BrowserView,
+    toolbar: Option<BrowserView>,
+    /// Where the toolbar goes when it arrives.
+    toolbar_slot: Panel,
+    /// The sidebar has been asked to open the other UI views.
+    ui_children_asked: bool,
     window: Window,
     workspace: WorkspaceId,
     home: String,
@@ -90,7 +97,10 @@ struct Shell {
 
 /// The command bar: a UI view in a window overlay, hidden until Ctrl+K.
 struct Palette {
-    view: BrowserView,
+    /// Arrives after the sidebar loads (see `Shell::ui`).
+    view: Option<BrowserView>,
+    /// The overlay's content; the view goes in here.
+    slot: Panel,
     overlay: OverlayController,
     open: bool,
     /// Content height reported by the page.
@@ -384,7 +394,8 @@ impl Shell {
         if let Some(frame) = self
             .palette
             .as_ref()
-            .and_then(|p| p.view.browser())
+            .and_then(|p| p.view.as_ref())
+            .and_then(|v| v.browser())
             .and_then(|b| b.main_frame())
         {
             frame.execute_java_script(Some(&CefString::from(code)), None, 0);
@@ -484,7 +495,9 @@ impl Shell {
         };
         p.open = true;
         p.overlay.set_visible(1);
-        View::from(&p.view).request_focus();
+        if let Some(view) = &p.view {
+            View::from(view).request_focus();
+        }
         self.run_in_palette("rb.open()");
         let page = self.active().filter(|id| {
             self.browser
@@ -711,8 +724,63 @@ impl Shell {
         self.ui_sent = json;
     }
 
+    /// Have the sidebar open the toolbar and the command bar as its child
+    /// windows, writing their pages into them. A child window of a page runs
+    /// in that page's process; three separate `data:` pages would each get a
+    /// process of their own (unique origins never share one).
+    fn open_ui_children(&self) {
+        let Some(host) = self.ui.browser().and_then(|b| b.host()) else {
+            return error!("could not open the toolbar and command bar");
+        };
+        for (id, name, html) in [
+            (1, "ferro-toolbar", TOOLBAR_HTML),
+            (2, "ferro-palette", PALETTE_HTML),
+        ] {
+            let html = serde_json::to_string(&html.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX))
+                .unwrap_or_default();
+            let code = format!(
+                "{{ const w = window.open('', '{name}'); \
+                 if (w) {{ w.document.open(); w.document.write({html}); w.document.close(); }} }}"
+            );
+            // `window.open` needs a user gesture, which `execute_java_script`
+            // does not give; CDP's `Runtime.evaluate` can. Opening a window
+            // uses the gesture up, hence one call per view.
+            let message = serde_json::json!({
+                "id": id,
+                "method": "Runtime.evaluate",
+                "params": { "expression": code, "userGesture": true },
+            });
+            if host.send_dev_tools_message(Some(message.to_string().as_bytes())) == 0 {
+                error!(name, "could not open a UI view");
+            }
+        }
+    }
+
+    /// A UI child view arrived: put it in its place.
+    fn attach_ui_child(&mut self, name: &str, view: BrowserView) {
+        let mut v = View::from(&view);
+        match name {
+            "ferro-toolbar" if self.toolbar.is_none() => {
+                self.toolbar_slot.add_child_view(Some(&mut v));
+                self.toolbar_slot.layout();
+                self.toolbar = Some(view);
+            }
+            "ferro-palette" => match self.palette.as_mut() {
+                Some(p) if p.view.is_none() => {
+                    p.slot.add_child_view(Some(&mut v));
+                    p.slot.layout();
+                    p.view = Some(view);
+                }
+                _ => warn!(name, "unexpected UI view"),
+            },
+            _ => warn!(name, "unexpected UI view"),
+        }
+        self.ui_sent.clear();
+        self.push_ui();
+    }
+
     fn run_in_ui(&self, code: &str) {
-        for view in [&self.ui, &self.toolbar] {
+        for view in std::iter::once(&self.ui).chain(self.toolbar.as_ref()) {
             if let Some(frame) = view.browser().and_then(|b| b.main_frame()) {
                 frame.execute_java_script(Some(&CefString::from(code)), None, 0);
             }
@@ -731,6 +799,12 @@ impl Shell {
             UiCommand::Ready => {
                 self.ui_ready = true;
                 self.ui_sent.clear();
+                // The first `ready` is the sidebar's: it can now open the
+                // other UI views.
+                if !self.ui_children_asked {
+                    self.ui_children_asked = true;
+                    self.open_ui_children();
+                }
                 Ok(())
             }
             UiCommand::Activate { tab: id } => self
@@ -1090,8 +1164,15 @@ impl Shell {
                 Ok(())
             }
             Shortcut::FocusAddress => {
-                View::from(&self.toolbar).request_focus();
-                if let Some(frame) = self.toolbar.browser().and_then(|b| b.main_frame()) {
+                if let Some(toolbar) = &self.toolbar {
+                    View::from(toolbar).request_focus();
+                }
+                if let Some(frame) = self
+                    .toolbar
+                    .as_ref()
+                    .and_then(|t| t.browser())
+                    .and_then(|b| b.main_frame())
+                {
                     let code = CefString::from("window.rb && rb.focusAddress();");
                     frame.execute_java_script(Some(&code), None, 0);
                 }
@@ -1318,22 +1399,17 @@ fn on_page_layout() {
 }
 
 /// The command bar's view, in a window overlay (hidden until opened).
-fn create_palette(shared: &Arc<Shared>, window: &Window) -> Option<Palette> {
+fn create_palette(window: &Window) -> Option<Palette> {
     // A windowed CEF view cannot be transparent (only off-screen rendering
     // can), so the rounded corners get their backdrop from `poll_backdrop`.
-    let view = create_ui_view(
-        shared,
-        PALETTE_HTML,
-        Size {
-            width: PALETTE_WIDTH,
-            height: 120,
-        },
-    )?;
-    let mut v = View::from(&view);
+    let slot = panel_create(None)?;
+    slot.set_to_fill_layout();
+    let mut v = View::from(&slot);
     let overlay = window.add_overlay_view(Some(&mut v), DockingMode::CUSTOM, 1)?;
     overlay.set_visible(0);
     Some(Palette {
-        view,
+        view: None,
+        slot,
         overlay,
         open: false,
         height: 120,
@@ -1344,7 +1420,7 @@ fn create_palette(shared: &Arc<Shared>, window: &Window) -> Option<Palette> {
 /// A browser-UI view (Alloy style, our own page, the UI client).
 fn create_ui_view(shared: &Arc<Shared>, html: &str, size: Size) -> Option<BrowserView> {
     let mut client = rb_engine_cef::ui_client(shared.clone());
-    let mut delegate = UiViewDelegate::new(size.width, size.height);
+    let mut delegate = UiViewDelegate::new(size.width, size.height, shared.clone());
     let url = data_url(&html.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX));
     browser_view_create(
         Some(&mut client),
@@ -1396,18 +1472,20 @@ fn build_window(window: Window) {
     let mut column_view = View::from(&column);
     window.add_child_view(Some(&mut column_view));
 
-    let Some(toolbar) = create_ui_view(
-        &shared,
-        TOOLBAR_HTML,
+    // The toolbar itself arrives once the sidebar has loaded.
+    let Some(toolbar_slot) = solid_panel(
+        GROUND,
         Size {
             width: 600,
             height: TOOLBAR_HEIGHT,
         },
+        None,
     ) else {
-        error!("could not create the toolbar view");
+        error!("could not create the toolbar slot");
         return;
     };
-    let mut toolbar_view = View::from(&toolbar);
+    toolbar_slot.set_to_fill_layout();
+    let mut toolbar_view = View::from(&toolbar_slot);
     column.add_child_view(Some(&mut toolbar_view));
 
     // Body: the tab content, and the DevTools dock on its right.
@@ -1458,14 +1536,16 @@ fn build_window(window: Window) {
     }
 
     let corners = create_corners(&window);
-    let palette = create_palette(&shared, &window);
+    let palette = create_palette(&window);
     let engine = CefEngine::new(content, dock, shared, config.style);
     let mut browser = Browser::new(engine, config.policy.clone());
     let workspace = browser.add_workspace("Main");
     let mut app = Shell {
         browser,
         ui,
-        toolbar,
+        toolbar: None,
+        toolbar_slot,
+        ui_children_asked: false,
         window: window.clone(),
         workspace,
         home: config.home,
@@ -1632,7 +1712,7 @@ wrap_window_delegate! {
                 // Repeated by the tick task until every browser is ready.
                 let tabs_ready = app.browser.engine().try_close_all();
                 let mut ui_ready = true;
-                for view in [&app.ui, &app.toolbar] {
+                for view in std::iter::once(&app.ui).chain(app.toolbar.as_ref()) {
                     ui_ready &= view
                         .browser()
                         .and_then(|b| b.host())
@@ -1658,6 +1738,7 @@ wrap_browser_view_delegate! {
     struct UiViewDelegate {
         width: i32,
         height: i32,
+        shared: Arc<Shared>,
     }
 
     impl ViewDelegate {
@@ -1669,6 +1750,38 @@ wrap_browser_view_delegate! {
     impl BrowserViewDelegate {
         fn browser_runtime_style(&self) -> RuntimeStyle {
             RuntimeStyle::ALLOY
+        }
+
+        // The UI's child views (toolbar, command bar): same style, sized by
+        // the slot they go into.
+        fn delegate_for_popup_browser_view(
+            &self,
+            _browser_view: Option<&mut BrowserView>,
+            _settings: Option<&BrowserSettings>,
+            _client: Option<&mut Client>,
+            is_devtools: i32,
+        ) -> Option<BrowserViewDelegate> {
+            (is_devtools == 0).then(|| UiViewDelegate::new(600, TOOLBAR_HEIGHT, self.shared.clone()))
+        }
+
+        fn on_popup_browser_view_created(
+            &self,
+            _browser_view: Option<&mut BrowserView>,
+            popup_browser_view: Option<&mut BrowserView>,
+            is_devtools: i32,
+        ) -> i32 {
+            let (Some(view), 0) = (popup_browser_view, is_devtools) else { return 0 };
+            let Some(name) = self.shared.take_ui_popup() else { return 0 };
+            let view = view.clone();
+            APP.with(|a| match a.try_borrow_mut() {
+                Ok(mut app) => {
+                    if let Some(app) = app.as_mut() {
+                        app.attach_ui_child(&name, view);
+                    }
+                }
+                Err(_) => error!(name, "UI view arrived while the shell was busy"),
+            });
+            1
         }
     }
 }

@@ -1,0 +1,46 @@
+mark start
+sleep 12
+click 120 194
+sleep 12
+click 120 232
+sleep 12
+click 120 270
+sleep 12
+click 120 308
+sleep 3
+click 560 198
+key End
+type  pack warm layers.
+key Return
+type Permit for Nubra.
+click 620 352
+type Frame notes
+click 700 394
+key End
+type , edited
+sleep 9
+click 120 346
+sleep 3
+click 540 174
+type Trip to Ladakh
+click 660 270
+type Day 1: Leh, acclimatise. Day 2: Khardung La.
+sleep 9
+click 120 384
+sleep 12
+mark loaded
+sleep 150
+mark discard
+sleep 35
+mark discarded
+sleep 30
+mark check
+click 120 308
+sleep 6
+shot editor
+click 120 346
+sleep 6
+shot form
+mark end
+quit
+sleep 4

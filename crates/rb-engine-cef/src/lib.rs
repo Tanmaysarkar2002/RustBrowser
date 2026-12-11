@@ -93,6 +93,9 @@ pub struct Shared {
     awaited: Mutex<HashMap<i32, Option<CdpReply>>>,
     /// Snapshots to re-apply when the tab's page next loads at their URL.
     restores: Mutex<HashMap<TabId, PageSnapshot>>,
+    /// Names of UI child views the UI asked for (`window.open`), in order,
+    /// waiting for their `BrowserView`.
+    ui_popups: Mutex<std::collections::VecDeque<String>>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -122,6 +125,7 @@ impl Shared {
             devtools_closed_at: Mutex::new(None),
             awaited: Mutex::new(HashMap::new()),
             restores: Mutex::new(HashMap::new()),
+            ui_popups: Mutex::new(std::collections::VecDeque::new()),
         })
     }
 
@@ -136,6 +140,15 @@ impl Shared {
 
     fn awaited(&self) -> MutexGuard<'_, HashMap<i32, Option<CdpReply>>> {
         self.awaited.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The name of the next UI child view being created (see
+    /// [`UI_POPUP_PREFIX`]), oldest first.
+    pub fn take_ui_popup(&self) -> Option<String> {
+        self.ui_popups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
     }
 
     fn restores(&self) -> MutexGuard<'_, HashMap<TabId, PageSnapshot>> {
@@ -1254,7 +1267,54 @@ wrap_life_span_handler! {
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             self.shared.live.fetch_sub(1, Ordering::AcqRel);
         }
+
+        // The UI opens its other views as child windows of the sidebar, so
+        // they share its renderer process instead of one process each. Only
+        // blank windows with a Ferro name are allowed; anything else a UI
+        // page tries to open is refused.
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: i32,
+            target_url: Option<&CefString>,
+            target_frame_name: Option<&CefString>,
+            _target_disposition: WindowOpenDisposition,
+            _user_gesture: i32,
+            _popup_features: Option<&PopupFeatures>,
+            _window_info: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut i32>,
+        ) -> i32 {
+            let url = target_url.map(|u| u.to_string()).unwrap_or_default();
+            let name = target_frame_name.map(|n| n.to_string()).unwrap_or_default();
+            debug!(%name, "UI popup requested");
+            if is_ui_popup(&url, &name) {
+                self.shared
+                    .ui_popups
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_back(name);
+                0
+            } else {
+                warn!("UI page tried to open a window; refused");
+                1
+            }
+        }
     }
+}
+
+/// Window names the UI uses for its child views.
+pub const UI_POPUP_PREFIX: &str = "ferro-";
+
+/// A window the UI may open: blank, with a Ferro name.
+fn is_ui_popup(url: &str, name: &str) -> bool {
+    (url.is_empty() || url == "about:blank")
+        && name.len() > UI_POPUP_PREFIX.len()
+        && name.starts_with(UI_POPUP_PREFIX)
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
 }
 
 wrap_display_handler! {
@@ -1525,6 +1585,16 @@ mod tests {
         );
         assert_eq!(shortcut_for(0, 0x54), None);
         assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x41), None);
+    }
+
+    #[test]
+    fn ui_may_open_only_blank_ferro_windows() {
+        assert!(is_ui_popup("", "ferro-toolbar"));
+        assert!(is_ui_popup("about:blank", "ferro-palette"));
+        assert!(!is_ui_popup("https://evil.test/", "ferro-toolbar"));
+        assert!(!is_ui_popup("", "toolbar"));
+        assert!(!is_ui_popup("", "ferro-"));
+        assert!(!is_ui_popup("", "ferro-X"));
     }
 
     #[test]

@@ -1,0 +1,2 @@
+{ "manifest_version": 3, "name": "bench-discard", "version": "1", "permissions": ["tabs"],
+  "background": { "service_worker": "sw.js" } }

@@ -12,6 +12,8 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 > - ad blocking;
 > - tab freezing and discarding, where a discarded tab keeps its form fields, rich-text editors, scroll position ([ADR 0005](docs/adr/0005-page-snapshots.md)) and back/forward history ([ADR 0008](docs/adr/0008-saved-history.md)).
 >
+> Measured against Chrome 158 on the same session: 428 MB vs 1,136 MB after discarding background tabs, and rich-text editors survive the discard ([benchmark](docs/benchmarks/ferro-vs-chrome.md)).
+>
 > Windows/macOS packaging is next. See [S1](docs/spikes/S1-cef-shell.md) and [S2](docs/spikes/S2-lifecycle.md).
 
 ## UI concept
