@@ -28,6 +28,10 @@ pub struct Stats {
     /// Activations that needed a reload (discarded or never loaded).
     pub reloads: u64,
     pub renderer_crashes: u64,
+    /// Discards called off because the page's state could not be saved.
+    pub discards_aborted: u64,
+    /// Restores that brought back a snapshot.
+    pub snapshots_restored: u64,
 }
 
 #[derive(Debug)]
@@ -85,6 +89,9 @@ impl<E: Engine> Browser<E> {
     pub fn activate(&mut self, id: TabId, now: Millis) -> Result<(), BrowserError> {
         let url = self.tabs.tab(id)?.url.clone();
         let act = self.tabs.activate(id, now)?;
+        // The user is back on the tab: a past failure to snapshot it no
+        // longer needs to protect it from being discarded.
+        self.tabs.tab_mut(id)?.signals.unsaved_form = false;
 
         if let Some(prev) = act.previous {
             if self.tabs.tab(prev)?.state.is_loaded() {
@@ -110,13 +117,20 @@ impl<E: Engine> Browser<E> {
                 self.stats.resumes += 1;
             }
             TabState::Discarded | TabState::Unloaded => {
-                // TODO(spike S2 / patch P1): restore navigation history and form state from the snapshot.
+                // Form fields and scroll come back from the snapshot.
+                // TODO(patch P1): navigation history too.
                 self.engine.execute(Command::CreateView {
                     tab: id,
                     url,
                     visible: true,
                 })?;
                 self.stats.reloads += 1;
+                if let Some(snapshot) = self.tabs.tab_mut(id)?.snapshot.take() {
+                    debug!(tab = %id, fields = snapshot.fields, "restoring snapshot");
+                    self.engine
+                        .execute(Command::Restore { tab: id, snapshot })?;
+                    self.stats.snapshots_restored += 1;
+                }
             }
         }
         Ok(())
@@ -202,6 +216,21 @@ impl<E: Engine> Browser<E> {
             }
             EngineEvent::AudibleChanged { tab, audible } => {
                 self.tabs.tab_mut(tab)?.signals.audible = audible
+            }
+            EngineEvent::Snapshot { tab, snapshot } => {
+                debug!(%tab, fields = snapshot.fields, "snapshot saved");
+                self.tabs.tab_mut(tab)?.snapshot = Some(snapshot);
+            }
+            EngineEvent::DiscardAborted { tab } => {
+                warn!(%tab, "discard aborted: page state could not be saved");
+                self.stats.discards = self.stats.discards.saturating_sub(1);
+                self.stats.discards_aborted += 1;
+                if self.tabs.tab(tab)?.state == TabState::Discarded {
+                    self.tabs.set_state(tab, TabState::Hidden, now)?;
+                }
+                // Until the user comes back, do not try again (it would fail
+                // the same way); freezing is still fine.
+                self.tabs.tab_mut(tab)?.signals.unsaved_form = true;
             }
             EngineEvent::RendererGone { tab, reason } => {
                 warn!(%tab, ?reason, "renderer gone");
@@ -379,6 +408,65 @@ mod tests {
         assert_eq!(b.tabs().tab(ids[1]).unwrap().state, TabState::Frozen);
         assert_eq!(b.tabs().tab(ids[3]).unwrap().state, TabState::Active);
         assert_eq!(b.stats().discards, 0);
+    }
+
+    fn hidden_frozen_tab(b: &mut Browser<MockEngine>, ws: WorkspaceId) -> (TabId, TabId) {
+        let a = b.open(ws, "https://a.example/form", Millis::ZERO).unwrap();
+        let c = b.open(ws, "https://c.example/", Millis::ZERO).unwrap();
+        b.activate(a, Millis::ZERO).unwrap();
+        b.activate(c, Millis::ZERO).unwrap();
+        b.tick(&SystemInfo {
+            now: Millis::from_mins(10),
+            ..Default::default()
+        });
+        assert_eq!(b.tabs().tab(a).unwrap().state, TabState::Frozen);
+        (a, c)
+    }
+
+    fn discard_now(b: &mut Browser<MockEngine>) {
+        b.tick(&SystemInfo {
+            now: Millis::from_mins(200),
+            ..Default::default()
+        });
+        b.pump_events(Millis::from_mins(200));
+    }
+
+    #[test]
+    fn discard_keeps_snapshot_and_restore_applies_it() {
+        let (mut b, ws) = browser();
+        let (a, _) = hidden_frozen_tab(&mut b, ws);
+        discard_now(&mut b);
+        assert_eq!(b.tabs().tab(a).unwrap().state, TabState::Discarded);
+        let saved = b
+            .tabs()
+            .tab(a)
+            .unwrap()
+            .snapshot
+            .clone()
+            .expect("snapshot kept");
+        assert_eq!(saved.url, "https://a.example/form");
+
+        b.activate(a, Millis::from_mins(201)).unwrap();
+        assert_eq!(b.engine().restored, vec![(a, saved)]);
+        assert!(b.tabs().tab(a).unwrap().snapshot.is_none());
+        assert_eq!(b.stats().snapshots_restored, 1);
+    }
+
+    #[test]
+    fn failed_snapshot_aborts_discard_and_protects_the_tab() {
+        let (mut b, ws) = browser();
+        let (a, _) = hidden_frozen_tab(&mut b, ws);
+        b.engine_mut().fail_next_snapshot = true;
+        discard_now(&mut b);
+        let tab = b.tabs().tab(a).unwrap();
+        assert_eq!(tab.state, TabState::Hidden);
+        assert!(tab.signals.unsaved_form);
+        assert!(b.engine().views.contains_key(&a), "page kept");
+        assert_eq!((b.stats().discards, b.stats().discards_aborted), (0, 1));
+
+        // Not retried while the user stays away.
+        discard_now(&mut b);
+        assert_ne!(b.tabs().tab(a).unwrap().state, TabState::Discarded);
     }
 
     #[test]

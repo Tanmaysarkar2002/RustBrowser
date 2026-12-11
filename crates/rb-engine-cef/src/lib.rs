@@ -19,15 +19,17 @@
 //! It is still the only crate allowed to depend on `cef` (ADR 0002).
 
 mod audio;
+mod snapshot;
 
 use audio::AudioTracker;
 use cef::*;
-use rb_core::TabId;
+use rb_core::{PageSnapshot, TabId};
 use rb_engine::{Command, Engine, EngineError, EngineEvent, RendererGoneReason};
 use rb_privacy::{Decision, PrivacyEngine, ResourceType as Rt};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 /// `cef_event_flags_t` bits (stable across CEF versions).
@@ -51,6 +53,9 @@ pub enum Shortcut {
     DevTools,
 }
 
+/// A CDP reply: (success, body).
+type CdpReply = (bool, Vec<u8>);
+
 /// State shared with handlers that may run on any CEF thread.
 pub struct Shared {
     events: Mutex<Vec<EngineEvent>>,
@@ -68,6 +73,11 @@ pub struct Shared {
     blocked: Mutex<HashMap<TabId, u32>>,
     /// When we last closed a docked DevTools (see `CefEngine::close_devtools`).
     devtools_closed_at: Mutex<Option<std::time::Instant>>,
+    /// CDP calls whose reply the engine reads (by message id), with the reply
+    /// once it arrives: (success, body).
+    awaited: Mutex<HashMap<i32, Option<CdpReply>>>,
+    /// Snapshots to re-apply when the tab's page next loads at their URL.
+    restores: Mutex<HashMap<TabId, PageSnapshot>>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -93,6 +103,8 @@ impl Shared {
             on_ui_message,
             blocked: Mutex::new(HashMap::new()),
             devtools_closed_at: Mutex::new(None),
+            awaited: Mutex::new(HashMap::new()),
+            restores: Mutex::new(HashMap::new()),
         })
     }
 
@@ -103,6 +115,14 @@ impl Shared {
 
     fn blocked_map(&self) -> std::sync::MutexGuard<'_, HashMap<TabId, u32>> {
         self.blocked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn awaited(&self) -> MutexGuard<'_, HashMap<i32, Option<CdpReply>>> {
+        self.awaited.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn restores(&self) -> MutexGuard<'_, HashMap<TabId, PageSnapshot>> {
+        self.restores.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Browsers that exist right now, tabs and UI alike.
@@ -151,6 +171,19 @@ pub struct CefEngine {
     cdp_observers: HashMap<TabId, Registration>,
     /// Per-tab audible state, shared with the tab's CDP observer.
     audio: HashMap<TabId, Arc<Mutex<AudioTracker>>>,
+    /// Tabs being discarded: their view waits here, still loaded, until the
+    /// page's snapshot arrives.
+    discarding: HashMap<TabId, Discarding>,
+}
+
+/// How long a page gets to hand over its snapshot. Past this the discard is
+/// called off and the page kept.
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct Discarding {
+    view: BrowserView,
+    message_id: i32,
+    deadline: Instant,
 }
 
 impl std::fmt::Debug for CefEngine {
@@ -176,6 +209,7 @@ impl CefEngine {
             devtools_message_id: 0,
             cdp_observers: HashMap::new(),
             audio: HashMap::new(),
+            discarding: HashMap::new(),
         }
     }
 
@@ -191,14 +225,14 @@ impl CefEngine {
     }
 
     /// Send a CDP command to the tab over CEF's in-process DevTools channel.
-    /// The reply is not awaited; a DevTools message observer will collect
-    /// replies once the DevTools bridge (rb-devtools) exists.
+    /// Returns its message id. The reply goes to the tab's `CdpObserver`,
+    /// which keeps it for the engine if the id is in `Shared::awaited`.
     fn cdp(
         &mut self,
         tab: TabId,
         method: &str,
-        params: &[(&str, &str)],
-    ) -> Result<(), EngineError> {
+        params: serde_json::Value,
+    ) -> Result<i32, EngineError> {
         let host = self.host(tab)?;
         if let std::collections::hash_map::Entry::Vacant(slot) = self.cdp_observers.entry(tab) {
             let tracker = self.audio.entry(tab).or_default().clone();
@@ -207,21 +241,93 @@ impl CefEngine {
                 slot.insert(registration);
             }
         }
-        let mut dict = dictionary_value_create()
-            .ok_or_else(|| EngineError::Failed(tab, "dictionary_value_create".into()))?;
-        for (k, v) in params {
-            dict.set_string(Some(&CefString::from(*k)), Some(&CefString::from(*v)));
-        }
         self.devtools_message_id += 1;
-        let ok = host.execute_dev_tools_method(
-            self.devtools_message_id,
-            Some(&CefString::from(method)),
-            Some(&mut dict),
-        );
-        if ok == 0 {
+        let id = self.devtools_message_id;
+        let message = serde_json::json!({ "id": id, "method": method, "params": params });
+        if host.send_dev_tools_message(Some(message.to_string().as_bytes())) == 0 {
             return Err(EngineError::Failed(tab, format!("CDP {method} rejected")));
         }
+        Ok(id)
+    }
+
+    /// Start discarding: ask the page for its snapshot and park the view. The
+    /// discard finishes (or is called off) in `settle_discards`.
+    fn start_discard(&mut self, tab: TabId) -> Result<(), EngineError> {
+        if !self.views.contains_key(&tab) {
+            return Err(EngineError::NoView(tab));
+        }
+        let params = serde_json::json!({
+            "expression": snapshot::SNAPSHOT_JS,
+            "returnByValue": true,
+        });
+        let message_id = self.cdp(tab, "Runtime.evaluate", params)?;
+        self.shared.awaited().insert(message_id, None);
+        let view = self.views.remove(&tab).ok_or(EngineError::NoView(tab))?;
+        self.discarding.insert(
+            tab,
+            Discarding {
+                view,
+                message_id,
+                deadline: Instant::now() + SNAPSHOT_TIMEOUT,
+            },
+        );
         Ok(())
+    }
+
+    /// Finish discards whose snapshot arrived; call off those whose snapshot
+    /// failed or timed out (never drop a page whose state we could not save).
+    fn settle_discards(&mut self, events: &mut Vec<EngineEvent>) {
+        let now = Instant::now();
+        let tabs: Vec<TabId> = self.discarding.keys().copied().collect();
+        for tab in tabs {
+            let (message_id, deadline) = {
+                let d = &self.discarding[&tab];
+                (d.message_id, d.deadline)
+            };
+            let reply = self.shared.awaited().get(&message_id).cloned().flatten();
+            let outcome = match reply {
+                Some((true, body)) => {
+                    snapshot::parse_evaluate_reply(&body).map_err(|e| e.to_string())
+                }
+                Some((false, body)) => Err(String::from_utf8_lossy(&body).into_owned()),
+                None if now >= deadline => Err("timed out".into()),
+                None => continue,
+            };
+            self.shared.awaited().remove(&message_id);
+            let Some(d) = self.discarding.remove(&tab) else {
+                continue;
+            };
+            match outcome {
+                Ok(mut snap) => {
+                    // A restore that never ran (the page did not load its URL
+                    // again) still holds what the user typed: keep it over an
+                    // empty snapshot.
+                    if let Some(pending) = self.shared.restores().remove(&tab) {
+                        if snap.fields == 0 && pending.fields > 0 {
+                            snap = pending;
+                        }
+                    }
+                    debug!(%tab, fields = snap.fields, "snapshot taken; discarding");
+                    events.push(EngineEvent::Snapshot {
+                        tab,
+                        snapshot: snap,
+                    });
+                    self.destroy_view(tab, d.view);
+                }
+                Err(e) => {
+                    warn!(%tab, error = %e, "snapshot failed; keeping the page");
+                    self.views.insert(tab, d.view);
+                    if let Err(e) = self.cdp(
+                        tab,
+                        "Page.setWebLifecycleState",
+                        serde_json::json!({ "state": "active" }),
+                    ) {
+                        warn!(%tab, error = %e, "could not resume page after aborted discard");
+                    }
+                    events.push(EngineEvent::DiscardAborted { tab });
+                }
+            }
+        }
     }
 
     /// Ask every tab's browser to close, for window shutdown. True once all of
@@ -232,9 +338,11 @@ impl CefEngine {
         // Ask every browser, not just until the first refusal: each must start closing.
         self.shared.shutting_down.store(true, Ordering::Release);
         let mut all = true;
+        let parked = self.discarding.iter().map(|(tab, d)| (tab, &d.view));
         for (tab, host) in self
             .views
             .iter()
+            .chain(parked)
             .filter_map(|(tab, bv)| Some((*tab, bv.browser()?.host()?)))
         {
             // A docked DevTools browser keeps the window alive: close it first.
@@ -368,17 +476,32 @@ impl CefEngine {
                 self.close_devtools(tab, &host);
             }
         }
-        let bv = self.views.remove(&tab).ok_or(EngineError::NoView(tab))?;
+        let bv = match self.views.remove(&tab) {
+            Some(bv) => bv,
+            None => {
+                let d = self
+                    .discarding
+                    .remove(&tab)
+                    .ok_or(EngineError::NoView(tab))?;
+                self.shared.awaited().remove(&d.message_id);
+                d.view
+            }
+        };
+        self.destroy_view(tab, bv);
+        Ok(())
+    }
+
+    fn destroy_view(&mut self, tab: TabId, bv: BrowserView) {
         self.cdp_observers.remove(&tab);
         self.audio.remove(&tab);
         self.shared.blocked_map().remove(&tab);
+        self.shared.restores().remove(&tab);
         if let Some(host) = bv.browser().and_then(|b| b.host()) {
             // Force: skip beforeunload. The planner never discards tabs that registered one.
             host.close_browser(1);
         }
         let mut view = View::from(&bv);
         self.content.remove_child_view(Some(&mut view));
-        Ok(())
     }
 }
 
@@ -394,6 +517,19 @@ impl Engine for CefEngine {
             Command::CreateView { tab, url, visible } => {
                 if self.views.contains_key(&tab) {
                     return Err(EngineError::ViewExists(tab));
+                }
+                if let Some(d) = self.discarding.remove(&tab) {
+                    // Back before the snapshot arrived: the page is still
+                    // there, so keep it instead of reloading.
+                    debug!(%tab, "discard called off: tab reopened first");
+                    self.shared.awaited().remove(&d.message_id);
+                    self.views.insert(tab, d.view);
+                    self.cdp(
+                        tab,
+                        "Page.setWebLifecycleState",
+                        serde_json::json!({ "state": "active" }),
+                    )?;
+                    return self.execute(Command::SetVisible { tab, visible });
                 }
                 let mut client = TabClient::new(tab, self.shared.clone());
                 let mut delegate =
@@ -438,15 +574,32 @@ impl Engine for CefEngine {
                 // Not Memory.forciblyPurgeJavaScriptMemory: spike S2 found it
                 // simulates an OOM intervention and leaves the page paused for
                 // good (no resume event, timers dead even once visible again).
-                if let Err(e) = self.cdp(tab, "HeapProfiler.collectGarbage", &[]) {
+                if let Err(e) = self.cdp(tab, "HeapProfiler.collectGarbage", serde_json::json!({}))
+                {
                     debug!(%tab, error = %e, "GC before freeze failed");
                 }
-                self.cdp(tab, "Page.setWebLifecycleState", &[("state", "frozen")])?;
+                self.cdp(
+                    tab,
+                    "Page.setWebLifecycleState",
+                    serde_json::json!({ "state": "frozen" }),
+                )?;
             }
             Command::Resume { tab } => {
-                self.cdp(tab, "Page.setWebLifecycleState", &[("state", "active")])?
+                self.cdp(
+                    tab,
+                    "Page.setWebLifecycleState",
+                    serde_json::json!({ "state": "active" }),
+                )?;
             }
-            Command::Discard { tab } | Command::Close { tab } => self.remove_view(tab)?,
+            Command::Discard { tab } => self.start_discard(tab)?,
+            Command::Restore { tab, snapshot } => {
+                if !self.views.contains_key(&tab) {
+                    return Err(EngineError::NoView(tab));
+                }
+                // Applied by `TabLoad` when the page has loaded.
+                self.shared.restores().insert(tab, snapshot);
+            }
+            Command::Close { tab } => self.remove_view(tab)?,
             Command::Reload { tab } => self.browser(tab)?.reload(),
             Command::GoBack { tab } => self.browser(tab)?.go_back(),
             Command::GoForward { tab } => self.browser(tab)?.go_forward(),
@@ -459,6 +612,7 @@ impl Engine for CefEngine {
             std::mem::take(&mut *self.shared.events.lock().unwrap_or_else(|e| e.into_inner()));
         let mut events = events;
         self.remove_stale_devtools();
+        self.settle_discards(&mut events);
         let now = std::time::Instant::now();
         for (tab, tracker) in &self.audio {
             if let Some(audible) = tracker.lock().unwrap_or_else(|e| e.into_inner()).poll(now) {
@@ -474,7 +628,7 @@ impl Engine for CefEngine {
                 // Audible detection (see audio.rs). The domains stay enabled
                 // across navigations of this browser.
                 for domain in ["WebAudio.enable", "Media.enable"] {
-                    if let Err(e) = self.cdp(*tab, domain, &[]) {
+                    if let Err(e) = self.cdp(*tab, domain, serde_json::json!({})) {
                         warn!(%tab, error = %e, "could not enable {domain}");
                     }
                 }
@@ -506,6 +660,12 @@ wrap_dev_tools_message_observer! {
             success: i32,
             result: Option<&[u8]>,
         ) {
+            if let Some(slot) = self.shared.awaited().get_mut(&message_id) {
+                // A reply the engine reads (a snapshot). Not logged: it holds
+                // what the user typed.
+                *slot = Some((success != 0, result.unwrap_or_default().to_vec()));
+                return;
+            }
             let text = result.map(String::from_utf8_lossy).unwrap_or_default();
             if success == 0 {
                 warn!(tab = %self.tab, message_id, result = %text, "CDP method failed");
@@ -679,6 +839,45 @@ wrap_client! {
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
             Some(TabKeys::new(self.shared.clone()))
+        }
+
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(TabLoad::new(self.tab, self.shared.clone()))
+        }
+    }
+}
+
+// Re-applies a discarded tab's snapshot once its page has loaded again.
+wrap_load_handler! {
+    struct TabLoad {
+        tab: TabId,
+        shared: Arc<Shared>,
+    }
+
+    impl LoadHandler {
+        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: i32) {
+            let Some(frame) = frame else { return };
+            if frame.is_main() == 0 || http_status_code >= 400 {
+                return;
+            }
+            let url = CefString::from(&frame.url()).to_string();
+            let snap = {
+                let mut restores = self.shared.restores();
+                match restores.get(&self.tab) {
+                    Some(s) if s.url == url => restores.remove(&self.tab),
+                    // Another page (a redirect, say): keep the snapshot for
+                    // when its own page loads, or for the next discard.
+                    _ => None,
+                }
+            };
+            let Some(snap) = snap else { return };
+            match snapshot::restore_script(&snap) {
+                Some(js) => {
+                    frame.execute_java_script(Some(&CefString::from(js.as_str())), None, 0);
+                    debug!(tab = %self.tab, fields = snap.fields, "snapshot restored");
+                }
+                None => warn!(tab = %self.tab, "snapshot could not be restored"),
+            }
         }
     }
 }

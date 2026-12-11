@@ -81,8 +81,18 @@ The shell now passes `disable-background-networking`, `disable-component-update`
 - **Spellcheck dictionary download:** the `disable-spell-checking` switch had no effect, and setting the spellcheck prefs on the global request context was refused. Next idea: ship our own dictionaries, or set the prefs on a per-profile request context.
 - **`www.google.com` preconnect:** probably the default search engine. It goes away once we ship our own search provider setting.
 
+## Form snapshots (after S2)
+
+Finding 5 is addressed by [ADR 0005](../adr/0005-page-snapshots.md). Before discarding, Ferro takes a snapshot of edited fields and the scroll position over CDP, and puts them back when the tab is restored.
+
+**Verified in Ferro:**
+- Text typed into `form.html` (an input and a textarea) survived a planner discard: freeze, then discard, then reopen.
+- `Runtime.evaluate` still answers on a frozen page.
+- The sidebar marks a sleeping tab whose edits are saved.
+- The typed text never appeared in the debug log.
+
 ## Still to do in S2
 
-- Isolated-world form capture before discard and refill after restore (`form.html` is the test page). Scroll position as well.
+- Run the form snapshot in an isolated world (ADR 0005, alternatives).
 - The same table for real sites. This needs a machine with normal network access (the user's).
 - Release-build numbers, and a longer hidden period (Chromium's intensive throttling starts after 5 min).

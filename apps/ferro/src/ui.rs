@@ -37,6 +37,8 @@ pub struct UiTab {
     /// `active`, `hidden`, `frozen`, `sleeping` (discarded) or `unloaded`.
     pub state: &'static str,
     pub audible: bool,
+    /// Edited form fields saved for a sleeping tab, restored when it is opened.
+    pub saved_fields: usize,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -250,6 +252,7 @@ mod tests {
                 host: "a.b".into(),
                 state: "active",
                 audible: false,
+                saved_fields: 0,
             }],
             memory: UiMemory {
                 bytes: None,

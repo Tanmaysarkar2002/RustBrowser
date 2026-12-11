@@ -34,6 +34,9 @@ struct Config {
     /// `--scenario=s2`: run a scripted measurement instead of normal browsing.
     scenario: Option<String>,
     scenario_out: String,
+    /// Lifecycle policy, with `--freeze-after`, `--discard-after` (seconds)
+    /// and `--keep-warm` overrides for testing.
+    policy: Policy,
 }
 
 /// Everything the shell owns. Lives on CEF's UI thread only.
@@ -143,6 +146,17 @@ fn read_config(cmd_line: &CommandLine) -> Config {
     let scenario_out = Some(switch(cmd_line, "scenario-out"))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "scenario-report.md".into());
+    let mut policy = Policy::default();
+    let number = |name: &str| switch(cmd_line, name).parse::<u64>().ok();
+    if let Some(secs) = number("freeze-after") {
+        policy.freeze_after = Millis::from_secs(secs);
+    }
+    if let Some(secs) = number("discard-after") {
+        policy.discard_after = Millis::from_secs(secs);
+    }
+    if let Some(n) = number("keep-warm") {
+        policy.keep_warm = usize::try_from(n).unwrap_or(usize::MAX);
+    }
     Config {
         urls,
         home,
@@ -150,6 +164,7 @@ fn read_config(cmd_line: &CommandLine) -> Config {
         privacy,
         scenario,
         scenario_out,
+        policy,
     }
 }
 
@@ -230,6 +245,7 @@ impl Shell {
                     host: ui::host_of(&t.url),
                     state: ui::state_name(t.state),
                     audible: t.signals.audible,
+                    saved_fields: t.snapshot.as_ref().map_or(0, |s| s.fields),
                 })
                 .collect()
             })
@@ -639,7 +655,7 @@ fn build_window(window: Window) {
     }
 
     let engine = CefEngine::new(content, dock, shared, config.style);
-    let mut browser = Browser::new(engine, Policy::default());
+    let mut browser = Browser::new(engine, config.policy.clone());
     let workspace = browser.add_workspace("Main");
     let mut app = Shell {
         browser,

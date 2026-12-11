@@ -165,3 +165,29 @@ mod tests {
         assert!(!TabState::Unloaded.is_loaded());
     }
 }
+
+/// What a tab's page held when it was discarded, so restoring it brings the
+/// user's work back: edited form fields and the scroll position.
+///
+/// The engine writes and reads `data`; the core only stores it. It can hold
+/// whatever the user typed, so it is never logged (see the `Debug` impl) and,
+/// for now, never written to disk.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PageSnapshot {
+    /// The page the snapshot belongs to. It is only restored into this URL.
+    pub url: String,
+    /// Edited fields captured.
+    pub fields: usize,
+    /// Engine-specific serialized state.
+    pub data: String,
+}
+
+impl fmt::Debug for PageSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PageSnapshot")
+            .field("url", &self.url)
+            .field("fields", &self.fields)
+            .field("data", &format_args!("<{} bytes>", self.data.len()))
+            .finish()
+    }
+}

@@ -5,7 +5,7 @@
 //! exercised end to end. **Its numbers are a model, not a measurement.**
 
 use crate::{Command, Engine, EngineError, EngineEvent};
-use rb_core::TabId;
+use rb_core::{PageSnapshot, TabId};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,10 @@ pub struct MockEngine {
     pub base_bytes: u64,
     /// Makes the next command fail, to test error handling.
     pub fail_next: bool,
+    /// Makes the next discard's snapshot fail (the discard is then aborted).
+    pub fail_next_snapshot: bool,
+    /// Snapshots applied with `Restore`, in order.
+    pub restored: Vec<(TabId, PageSnapshot)>,
     events: Vec<EngineEvent>,
 }
 
@@ -52,6 +56,8 @@ impl Default for MockEngine {
             frozen_retained_pct: 95,
             base_bytes: 350 * 1024 * 1024,
             fail_next: false,
+            fail_next_snapshot: false,
+            restored: Vec::new(),
             events: Vec::new(),
         }
     }
@@ -119,7 +125,27 @@ impl Engine for MockEngine {
             Command::SetVisible { tab, visible } => self.view(tab)?.visible = visible,
             Command::Freeze { tab } => self.view(tab)?.frozen = true,
             Command::Resume { tab } => self.view(tab)?.frozen = false,
-            Command::Discard { tab } | Command::Close { tab } => {
+            Command::Discard { tab } => {
+                if std::mem::take(&mut self.fail_next_snapshot) {
+                    let v = self.view(tab)?;
+                    v.frozen = false;
+                    self.events.push(EngineEvent::DiscardAborted { tab });
+                    return Ok(());
+                }
+                let view = self.views.remove(&tab).ok_or(EngineError::NoView(tab))?;
+                let snapshot = PageSnapshot {
+                    url: view.url,
+                    fields: 0,
+                    data: String::new(),
+                };
+                self.events.push(EngineEvent::Snapshot { tab, snapshot });
+                self.events.push(EngineEvent::ViewClosed { tab });
+            }
+            Command::Restore { tab, snapshot } => {
+                self.view(tab)?;
+                self.restored.push((tab, snapshot));
+            }
+            Command::Close { tab } => {
                 self.views.remove(&tab).ok_or(EngineError::NoView(tab))?;
                 self.events.push(EngineEvent::ViewClosed { tab });
             }

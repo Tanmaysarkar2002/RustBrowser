@@ -3,7 +3,7 @@
 //! This is the single source of truth for what the user has open. It knows
 //! nothing about the engine; the browser coordinator keeps the two in step.
 
-use rb_core::{GroupId, IdGen, Millis, TabId, TabState, WorkspaceId};
+use rb_core::{GroupId, IdGen, Millis, PageSnapshot, TabId, TabState, WorkspaceId};
 use rb_lifecycle::{Signals, TabInfo};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -35,6 +35,11 @@ pub struct Tab {
     pub memory_bytes: Option<u64>,
     pub heavy_site: bool,
     pub signals: Signals,
+    /// The page's form fields and scroll position, saved when the tab was
+    /// discarded and re-applied when it is restored. Memory only: it may hold
+    /// anything the user typed, so sessions do not persist it (yet).
+    #[serde(skip)]
+    pub snapshot: Option<PageSnapshot>,
 }
 
 impl Tab {
@@ -165,6 +170,7 @@ impl TabStore {
                 memory_bytes: None,
                 heavy_site: false,
                 signals: Signals::default(),
+                snapshot: None,
             },
         );
         Ok(id)

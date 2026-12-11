@@ -9,7 +9,7 @@
 //! thread), so `Engine` is deliberately not `Send`: the coordinator that owns
 //! it runs on the engine's UI thread.
 
-use rb_core::TabId;
+use rb_core::{PageSnapshot, TabId};
 
 pub mod mock;
 
@@ -38,9 +38,17 @@ pub enum Command {
     Resume {
         tab: TabId,
     },
-    /// Release the view and its renderer. The core keeps the snapshot.
+    /// Release the view and its renderer. The engine first takes a
+    /// [`PageSnapshot`] and reports it (`EngineEvent::Snapshot`); if it cannot,
+    /// it keeps the page and reports `EngineEvent::DiscardAborted`.
     Discard {
         tab: TabId,
+    },
+    /// Re-apply a snapshot to the tab's view once its page has loaded. Sent
+    /// right after `CreateView` when restoring a discarded tab.
+    Restore {
+        tab: TabId,
+        snapshot: PageSnapshot,
     },
     /// The tab was closed by the user.
     Close {
@@ -66,6 +74,7 @@ impl Command {
             | Command::Freeze { tab }
             | Command::Resume { tab }
             | Command::Discard { tab }
+            | Command::Restore { tab, .. }
             | Command::Close { tab }
             | Command::Reload { tab }
             | Command::GoBack { tab }
@@ -111,6 +120,16 @@ pub enum EngineEvent {
     },
     /// The view finished closing (after `Discard` or `Close`).
     ViewClosed {
+        tab: TabId,
+    },
+    /// The page's state, taken while discarding the tab.
+    Snapshot {
+        tab: TabId,
+        snapshot: PageSnapshot,
+    },
+    /// A discard was called off because the page's state could not be saved.
+    /// The page is still loaded, unfrozen and hidden.
+    DiscardAborted {
         tab: TabId,
     },
     /// DevTools opened or closed for the tab.

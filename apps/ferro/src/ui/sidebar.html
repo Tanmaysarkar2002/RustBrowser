@@ -90,6 +90,8 @@
     frozen: ['#2F6FB0', 'Frozen: resumes instantly', '<path d="M12 2v20M4.9 6.5l14.2 11M19.1 6.5L4.9 17.5M9 4l3 2 3-2M9 20l3-2 3 2"/>'],
     sleeping: ['#5F5E5A', 'Sleeping: memory released, reloads when opened', '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>'],
     unloaded: ['#A3A19B', 'Not loaded yet', '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>'],
+    saved: ['#5F5E5A', 'Sleeping: memory released. Your edits are saved and come back when opened',
+      '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/><path d="M15 3.5h5M17.5 1v5" stroke-width="1.8"/>'],
     audio: ['#3B5BDB', 'Playing audio: kept awake', '<path d="M11 5L6 9H3v6h3l5 4z"/><path d="M16 9a4 4 0 0 1 0 6"/>'],
   };
   const FAV_COLORS = ['#DCDAF5', '#D4E6D0', '#F3E7B8', '#F6D9C8', '#D6E4F0', '#EBD5E6'];
@@ -149,6 +151,7 @@
     const state = document.createElement('span');
     state.className = 'state';
     if (tab.audible) state.append(icon('audio'));
+    else if (tab.state === 'sleeping' && tab.saved_fields > 0) state.append(icon('saved'));
     else if (ICONS[tab.state]) state.append(icon(tab.state));
 
     const close = document.createElement('button');
