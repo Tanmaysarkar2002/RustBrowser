@@ -79,6 +79,22 @@ pub enum UiCommand {
         tab: u64,
         pinned: bool,
     },
+    /// Open or close the command bar.
+    Palette,
+    /// The command bar's text changed.
+    PaletteQuery {
+        q: String,
+    },
+    /// The user chose entry `id` for query `q`.
+    PaletteRun {
+        id: String,
+        q: String,
+    },
+    PaletteClose,
+    /// The command bar's content height, to size its overlay.
+    PaletteSize {
+        height: i32,
+    },
     KeepAwake {
         tab: u64,
         on: bool,
@@ -132,6 +148,16 @@ pub fn to_url(input: &str) -> Option<String> {
     if text.is_empty() {
         return None;
     }
+    Some(address(text).unwrap_or_else(|| search_url(text)))
+}
+
+/// The URL for typed text that is an address (a URL, or a host with an
+/// optional path), or `None` for words to search for.
+pub fn address(input: &str) -> Option<String> {
+    let text = input.trim();
+    if text.is_empty() {
+        return None;
+    }
     let lower = text.to_ascii_lowercase();
     if ["http://", "https://", "file://"]
         .iter()
@@ -144,16 +170,21 @@ pub fn to_url(input: &str) -> Option<String> {
         let host = host_of(text);
         host.contains('.') || host == "localhost"
     };
-    if looks_like_host {
-        let host = host_of(text);
-        let local = host == "localhost"
-            || host
-                .parse::<std::net::Ipv4Addr>()
-                .is_ok_and(|ip| ip.is_loopback() || ip.is_private());
-        let scheme = if local { "http://" } else { "https://" };
-        return Some(format!("{scheme}{text}"));
+    if !looks_like_host {
+        return None;
     }
-    Some(format!("{SEARCH_URL}{}", query_encode(text)))
+    let host = host_of(text);
+    let local = host == "localhost"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_private());
+    let scheme = if local { "http://" } else { "https://" };
+    Some(format!("{scheme}{text}"))
+}
+
+/// The search results URL for `text`.
+pub fn search_url(text: &str) -> String {
+    format!("{SEARCH_URL}{}", query_encode(text.trim()))
 }
 
 fn query_encode(text: &str) -> String {
@@ -207,6 +238,13 @@ mod tests {
             UiCommand::KeepAwake { tab: 4, on: false }
         );
         assert!(parse_command(r#"{"cmd":"pin","tab":4}"#).is_err());
+        assert_eq!(
+            parse_command(r#"{"cmd":"palette_run","id":"tab:2","q":"ru"}"#).unwrap(),
+            UiCommand::PaletteRun {
+                id: "tab:2".into(),
+                q: "ru".into()
+            }
+        );
         assert!(parse_command(r#"{"cmd":"rm_rf"}"#).is_err());
         assert!(parse_command("not json").is_err());
     }

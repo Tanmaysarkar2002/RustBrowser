@@ -1,5 +1,6 @@
 //! The CEF-backed shell (Linux). See `main.rs` for usage.
 
+use crate::palette::{self, Action, Cmd};
 use crate::scenario::Scenario;
 use crate::ui::{self, UiCommand, UiMemory, UiState, UiTab};
 use cef::*;
@@ -25,6 +26,10 @@ const PLAN_EVERY_TICKS: u32 = 30;
 const MEMORY_EVERY_TICKS: u32 = 5;
 const SIDEBAR_HTML: &str = include_str!("ui/sidebar.html");
 const TOOLBAR_HTML: &str = include_str!("ui/toolbar.html");
+const PALETTE_HTML: &str = include_str!("ui/palette.html");
+const PALETTE_WIDTH: i32 = 620;
+/// Gap between the toolbar and the command bar.
+const PALETTE_TOP: i32 = 28;
 const TOOLBAR_HEIGHT: i32 = 48;
 /// Save the session at most this often while it keeps changing.
 const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(2);
@@ -70,6 +75,16 @@ struct Shell {
     /// because CEF calls `can_close` synchronously from `Window::close`.
     close_requested: bool,
     session: Option<SessionFile>,
+    palette: Option<Palette>,
+}
+
+/// The command bar: a UI view in a window overlay, hidden until Ctrl+K.
+struct Palette {
+    view: BrowserView,
+    overlay: OverlayController,
+    open: bool,
+    /// Content height reported by the page.
+    height: i32,
 }
 
 /// Where the session is saved, and what was saved last.
@@ -311,6 +326,191 @@ impl Shell {
         }
     }
 
+    fn palette_context(&self) -> palette::Context {
+        let tabs = self.browser.tabs();
+        let active = self.active();
+        let active_tab = active.and_then(|id| tabs.tab(id).ok());
+        let (can_back, can_forward) =
+            active.map_or((false, false), |id| self.browser.engine().history_state(id));
+        palette::Context {
+            tabs: tabs
+                .tabs_in(self.workspace)
+                .map(|it| {
+                    it.map(|t| palette::PaletteTab {
+                        id: t.id.0,
+                        title: if t.title == t.url {
+                            String::new()
+                        } else {
+                            t.title.clone()
+                        },
+                        url: t.url.clone(),
+                        state: ui::state_name(t.state),
+                    })
+                    .collect()
+                })
+                .unwrap_or_default(),
+            active: active.map(|id| id.0),
+            can_back,
+            can_forward,
+            active_pinned: active_tab.is_some_and(|t| t.pinned),
+            active_keep_awake: active_tab.is_some_and(|t| t.signals.keep_awake),
+            devtools_open: active_tab.is_some_and(|t| t.signals.devtools_attached),
+        }
+    }
+
+    fn run_in_palette(&self, code: &str) {
+        if let Some(frame) = self
+            .palette
+            .as_ref()
+            .and_then(|p| p.view.browser())
+            .and_then(|b| b.main_frame())
+        {
+            frame.execute_java_script(Some(&CefString::from(code)), None, 0);
+        }
+    }
+
+    /// Centre the command bar over the page, below the toolbar.
+    fn place_palette(&self) {
+        let Some(p) = &self.palette else { return };
+        let size = self.window.size();
+        let column = size.width - UI_WIDTH;
+        let width = PALETTE_WIDTH.min(column - 32).max(240);
+        let y = TOOLBAR_HEIGHT + PALETTE_TOP;
+        let height = p.height.clamp(56, (size.height - y - 24).max(56));
+        p.overlay.set_bounds(Some(&Rect {
+            x: UI_WIDTH + (column - width) / 2,
+            y,
+            width,
+            height,
+        }));
+    }
+
+    fn toggle_palette(&mut self) {
+        match &self.palette {
+            Some(p) if p.open => self.close_palette(true),
+            Some(_) => self.open_palette(),
+            None => {}
+        }
+    }
+
+    fn open_palette(&mut self) {
+        self.place_palette();
+        let Some(p) = self.palette.as_mut() else {
+            return;
+        };
+        p.open = true;
+        p.overlay.set_visible(1);
+        View::from(&p.view).request_focus();
+        self.run_in_palette("rb.open()");
+    }
+
+    fn close_palette(&mut self, refocus: bool) {
+        let Some(p) = self.palette.as_mut() else {
+            return;
+        };
+        if !p.open {
+            return;
+        }
+        p.open = false;
+        p.overlay.set_visible(0);
+        if refocus {
+            self.focus_active();
+        }
+    }
+
+    /// Give keyboard focus back to the page.
+    fn focus_active(&mut self) {
+        if let Some(id) = self.active() {
+            if self
+                .browser
+                .tabs()
+                .tab(id)
+                .is_ok_and(|t| t.state.is_loaded())
+            {
+                let _ = self.browser.engine_mut().execute(Command::SetVisible {
+                    tab: id,
+                    visible: true,
+                });
+            }
+        }
+    }
+
+    fn palette_query(&self, q: &str) {
+        let items = palette::results(q, &self.palette_context());
+        let code = format!(
+            "rb.results({}, {})",
+            serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(q).unwrap_or_else(|_| "\"\"".into())
+        );
+        self.run_in_palette(&code);
+    }
+
+    fn palette_run(&mut self, id: &str, q: &str) -> Result<(), String> {
+        let Some(action) = palette::resolve(id, q, &self.palette_context()) else {
+            return Err(format!("stale command bar entry {id}"));
+        };
+        self.close_palette(false);
+        let now = self.now();
+        let active = self.active();
+        let result = match action {
+            Action::Activate(id) => self
+                .browser
+                .activate(rb_core::TabId(id), now)
+                .map_err(|e| e.to_string()),
+            Action::Open(url) => self
+                .browser
+                .open(self.workspace, &url, now)
+                .and_then(|id| self.browser.activate(id, now))
+                .map_err(|e| e.to_string()),
+            Action::Command(cmd) => {
+                let shortcut = match cmd {
+                    Cmd::NewTab => Some(Shortcut::NewTab),
+                    Cmd::CloseTab => Some(Shortcut::CloseTab),
+                    Cmd::Reload => Some(Shortcut::Reload),
+                    Cmd::SleepOthers => Some(Shortcut::SleepOthers),
+                    Cmd::DevTools => Some(Shortcut::DevTools),
+                    _ => None,
+                };
+                match (shortcut, cmd, active) {
+                    (Some(s), _, _) => {
+                        self.handle(s);
+                        Ok(())
+                    }
+                    (None, Cmd::Back, Some(tab)) => self
+                        .browser
+                        .engine_mut()
+                        .execute(Command::GoBack { tab })
+                        .map_err(|e| e.to_string()),
+                    (None, Cmd::Forward, Some(tab)) => self
+                        .browser
+                        .engine_mut()
+                        .execute(Command::GoForward { tab })
+                        .map_err(|e| e.to_string()),
+                    (None, Cmd::TogglePin, Some(tab)) => {
+                        let pinned = self.browser.tabs().tab(tab).is_ok_and(|t| t.pinned);
+                        self.browser
+                            .tabs_mut()
+                            .set_pinned(tab, !pinned)
+                            .map_err(|e| e.to_string())
+                    }
+                    (None, Cmd::ToggleKeepAwake, Some(tab)) => {
+                        let on = self
+                            .browser
+                            .tabs()
+                            .tab(tab)
+                            .is_ok_and(|t| t.signals.keep_awake);
+                        self.browser
+                            .set_keep_awake(tab, !on, now)
+                            .map_err(|e| e.to_string())
+                    }
+                    _ => Ok(()),
+                }
+            }
+        };
+        self.focus_active();
+        result
+    }
+
     fn active(&self) -> Option<rb_core::TabId> {
         self.browser.tabs().workspace(self.workspace).ok()?.active
     }
@@ -459,6 +659,26 @@ impl Shell {
                 self.handle(Shortcut::DevTools);
                 Ok(())
             }
+            UiCommand::Palette => {
+                self.toggle_palette();
+                Ok(())
+            }
+            UiCommand::PaletteQuery { q } => {
+                self.palette_query(&q);
+                return; // Nothing in the browser changed.
+            }
+            UiCommand::PaletteRun { id, q } => self.palette_run(&id, &q),
+            UiCommand::PaletteClose => {
+                self.close_palette(true);
+                Ok(())
+            }
+            UiCommand::PaletteSize { height } => {
+                if let Some(p) = self.palette.as_mut() {
+                    p.height = height;
+                }
+                self.place_palette();
+                return;
+            }
             UiCommand::Pin { tab: id, pinned } => self
                 .browser
                 .tabs_mut()
@@ -542,6 +762,10 @@ impl Shell {
             Shortcut::SleepOthers => {
                 let n = self.browser.sleep_hidden_tabs(now);
                 info!(frozen = n, "slept hidden tabs");
+                Ok(())
+            }
+            Shortcut::CommandBar => {
+                self.toggle_palette();
                 Ok(())
             }
             Shortcut::DevTools => match self.active() {
@@ -656,6 +880,28 @@ fn schedule_tick() {
     post_delayed_task(ThreadId::UI, Some(&mut task), TICK_MS);
 }
 
+/// The command bar's view, in a window overlay (hidden until opened).
+fn create_palette(shared: &Arc<Shared>, window: &Window) -> Option<Palette> {
+    let view = create_ui_view(
+        shared,
+        PALETTE_HTML,
+        Size {
+            width: PALETTE_WIDTH,
+            height: 120,
+        },
+    )?;
+    let mut v = View::from(&view);
+    v.set_background_color(0);
+    let overlay = window.add_overlay_view(Some(&mut v), DockingMode::CUSTOM, 1)?;
+    overlay.set_visible(0);
+    Some(Palette {
+        view,
+        overlay,
+        open: false,
+        height: 120,
+    })
+}
+
 /// A browser-UI view (Alloy style, our own page, the UI client).
 fn create_ui_view(shared: &Arc<Shared>, html: &str, size: Size) -> Option<BrowserView> {
     let mut client = rb_engine_cef::ui_client(shared.clone());
@@ -762,6 +1008,7 @@ fn build_window(window: Window) {
         layout.set_flex_for_view(Some(&mut body_view), 1);
     }
 
+    let palette = create_palette(&shared, &window);
     let engine = CefEngine::new(content, dock, shared, config.style);
     let mut browser = Browser::new(engine, config.policy.clone());
     let workspace = browser.add_workspace("Main");
@@ -783,6 +1030,7 @@ fn build_window(window: Window) {
         scenario: None,
         scenario_out: config.scenario_out.clone(),
         close_requested: false,
+        palette,
         session: config.session.clone().map(|path| SessionFile {
             path,
             last: RefCell::new(String::new()),

@@ -39,6 +39,17 @@ Chrome's own DevTools, docked on the right of the page, one per tab. Open and cl
 - **Quitting with DevTools open** needs `close_dev_tools` first: the DevTools browser otherwise keeps the window alive.
 - DevTools costs about 110 MB while open.
 
+## Command bar (2026-12-11)
+
+Ctrl+K, or the search button in the sidebar, opens a floating command bar over the page. One box does four things: switch to an open tab, open an address, search, or run a command (pin, never sleep, sleep other tabs, DevTools, reload, back and forward, new and close tab).
+
+- **Overlay.** It is a UI `BrowserView` in a window overlay (`Window::add_overlay_view`, custom docking), placed under the toolbar. The page reports its height so the overlay fits its content.
+- **Ranking in Rust.** `apps/ferro/src/palette.rs` is pure and unit-tested. Each keystroke is a UI message, and the shell answers with `rb.results(...)`. Messages are handled synchronously, so there is no visible lag. Stale replies are dropped by echoing the query.
+- **Matching.** Fuzzy matching on titles and URLs: letters in order, with bonuses for word starts, runs, prefix and substring matches. Command keywords match by prefix only.
+- **Safe choices.** Choosing an entry sends its id back. The shell resolves it against the current state, so a stale entry (a closed tab, say) does nothing.
+- **Shortcuts in our UI.** The UI views now have the same keyboard handler as tabs, so shortcuts work while focus is in the sidebar, toolbar or command bar. This fixes an open gap.
+- **Privacy note.** The extra `www.google.com` connections seen in one run came from opening Chrome DevTools, not from the command bar. A run without DevTools made none.
+
 ## Original run instructions
 
 ```sh

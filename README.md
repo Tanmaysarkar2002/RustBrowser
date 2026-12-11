@@ -6,7 +6,7 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 >
 > - a live tab sidebar with pinned tabs and a right-click menu (pin, never sleep, close);
 > - session restore: tabs, pins and workspaces come back after a restart or crash, loading lazily ([ADR 0006](docs/adr/0006-session-file.md));
-> - a URL bar;
+> - a URL bar, and a Ctrl+K command bar that searches open tabs, opens addresses and runs commands;
 > - docked DevTools;
 > - ad blocking;
 > - tab freezing and discarding, where a discarded tab keeps its form fields and scroll position ([ADR 0005](docs/adr/0005-page-snapshots.md)).

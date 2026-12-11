@@ -81,6 +81,7 @@
 <nav aria-label="Browser">
   <div class="brand-row">
     <span class="brand">Ferro</span>
+    <button class="icon-btn" id="palette" aria-label="Search and commands" title="Search tabs and commands (Ctrl K)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
     <button class="icon-btn" id="new-tab-top" aria-label="New tab" title="New tab (Ctrl T)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
   </div>
 
@@ -352,6 +353,7 @@
   });
   window.addEventListener('blur', hideMenu);
 
+  $('palette').addEventListener('click', () => send({ cmd: 'palette' }));
   $('new-tab').addEventListener('click', () => send({ cmd: 'new_tab' }));
   $('new-tab-top').addEventListener('click', () => send({ cmd: 'new_tab' }));
   $('sleep-others').addEventListener('click', () => send({ cmd: 'sleep_others' }));

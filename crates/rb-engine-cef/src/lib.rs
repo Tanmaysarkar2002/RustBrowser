@@ -51,6 +51,8 @@ pub enum Shortcut {
     FocusAddress,
     /// Open or close DevTools for the active tab (F12, Ctrl+Shift+I).
     DevTools,
+    /// Open or close the command bar (Ctrl+K).
+    CommandBar,
 }
 
 /// A CDP reply: (success, body).
@@ -927,6 +929,11 @@ wrap_client! {
         fn display_handler(&self) -> Option<DisplayHandler> {
             Some(UiDisplay::new(self.shared.clone()))
         }
+
+        // Browser shortcuts work while focus is in our own UI too.
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(TabKeys::new(self.shared.clone()))
+        }
     }
 }
 
@@ -1164,6 +1171,7 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
         (0x53, true) => Some(Shortcut::SleepOthers),   // Shift+S
         (0x4C, false) => Some(Shortcut::FocusAddress), // L
         (0x49, true) => Some(Shortcut::DevTools),      // Shift+I
+        (0x4B, false) => Some(Shortcut::CommandBar),   // K
         _ => None,
     }
 }
@@ -1171,6 +1179,15 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_bar_shortcut() {
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x4B),
+            Some(Shortcut::CommandBar)
+        );
+        assert_eq!(shortcut_for(0, 0x4B), None, "plain K is typing");
+    }
 
     #[test]
     fn shortcuts() {

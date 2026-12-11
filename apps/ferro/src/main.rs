@@ -13,12 +13,15 @@
 //!       [--content-style alloy|chrome]
 //! Ctrl+T new tab · Ctrl+W close · Ctrl+Tab / Ctrl+Shift+Tab switch · Ctrl+L address bar
 //! Ctrl+R reload · Ctrl+Shift+S sleep (freeze) all other tabs · F12 DevTools
+//! Ctrl+K command bar: switch tabs, open an address, search, run a command
 //! ```
 //!
 //! Platform status: Linux only for now. Windows needs the `bootstrap.exe`
 //! sandbox host and macOS needs helper app bundles; we will not run without
 //! the sandbox to get there sooner (study §8.8).
 
+#[cfg(target_os = "linux")]
+mod palette;
 #[cfg(target_os = "linux")]
 mod scenario;
 #[cfg(target_os = "linux")]
