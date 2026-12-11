@@ -8,6 +8,7 @@
 //! ```text
 //! ferro [--urls https://a.example,https://b.example]   restores the last session, then opens these
 //!       [--session=PATH | --no-session]                session file (default: profile dir)
+//!       [--no-page-state]                              keep typed text and tab history in memory only
 //!       [--filter-lists=easylist.txt:easyprivacy.txt]  shields
 //!       [--freeze-after=S --discard-after=S --keep-warm=N]  planner overrides, for testing
 //!       [--content-style alloy|chrome]

@@ -26,7 +26,7 @@ ADR 0004 promised that suspended tabs never lose the user's work. That promise n
 - **Restore.** Activating a discarded tab sends `CreateView`, then `Restore`. When the main frame loads at the snapshot's URL, a restore script sets each field through the element's native setter (so frameworks see it) and fires `input` and `change`. Editor HTML first goes through an allowlist sanitizer: text structure and links only, with no attributes except an `http`, `https` or `mailto` href, and no scripts, images, SVG or frames. It is then inserted with `execCommand('insertHTML')`, so editors that watch the DOM keep up; focus goes back to where it was. It retries for 5 s for forms rendered late, then scrolls. If the page loads at another URL, nothing is applied and the snapshot is kept for later.
 - **Coming back during a discard.** If the user reopens the tab before the snapshot arrives, the discard is cancelled and the still-loaded page is shown, with no reload.
 - **Privacy.**
-  - Snapshots live in memory only, on the `Tab` (`#[serde(skip)]`). They are not part of saved sessions until encrypted storage exists.
+  - Snapshots live on the `Tab` (`#[serde(skip)]`). Sessions save them only encrypted (ADR 0009).
   - `PageSnapshot`'s `Debug` hides the data, and the CDP observer does not log replies the engine reads.
   - The data is parsed into typed structures and re-serialized before it is embedded in the restore script, so typed text cannot become script.
 

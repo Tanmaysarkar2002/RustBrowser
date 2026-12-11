@@ -15,7 +15,7 @@ Ferro discards a tab by closing its browser, and restores it by creating a new b
 
   Chromium then has a single entry again.
 - **Forward history follows the usual rule.** A new navigation clears it, as in every browser. The engine does not watch navigations for this. The saved forward list counts only while Chromium has a single entry, and any new navigation (a link, a typed address, `pushState`) adds one. CEF's `on_load_start` transition type is not used: CEF passes it with flags combined, and its Rust binding types it as an enum, which cannot represent combined flags.
-- **Lifetime.** The saved lists live in the engine's memory, keyed by tab. A later discard folds the earlier lists in. Closing the tab drops them. Like form snapshots, they are not written to the session, and their `Debug` output shows only counts.
+- **Lifetime.** The saved lists live in the engine's memory, keyed by tab. A later discard folds the earlier lists in. Closing the tab drops them. Their `Debug` output shows only counts. Since ADR 0009 the session saves them encrypted, and a restored tab gets them back as if it had been discarded.
 
 ## Alternatives considered
 - **Load the target as a new entry (`LoadURL`).** No CDP is needed, but Chromium's history would then be out of order, with the restored page behind the target. It is used only as a fallback on error pages, where no script runs.

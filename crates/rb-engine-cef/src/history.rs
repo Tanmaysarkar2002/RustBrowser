@@ -86,6 +86,22 @@ impl SavedHistory {
         (!s.is_empty()).then_some(s)
     }
 
+    /// Saved lists from elsewhere (a restored session). Unloadable URLs are
+    /// dropped and the caps apply. `None` if nothing is left.
+    pub fn from_lists(back: Vec<String>, forward: Vec<String>) -> Option<Self> {
+        let mut s = Self {
+            back: back.into_iter().filter(|u| keep(u)).collect(),
+            forward: forward.into_iter().filter(|u| keep(u)).collect(),
+        };
+        s.trim();
+        (!s.is_empty()).then_some(s)
+    }
+
+    /// (back oldest first, forward nearest first).
+    pub fn into_lists(self) -> (Vec<String>, Vec<String>) {
+        (self.back, self.forward)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.back.is_empty() && self.forward.is_empty()
     }
@@ -228,5 +244,16 @@ mod tests {
         assert_eq!(s.forward.len(), MAX_ENTRIES);
         assert_eq!(s.forward[0], "https://61.test/");
         assert!(!format!("{s:?}").contains("test"), "Debug hides URLs");
+    }
+
+    #[test]
+    fn lists_from_a_session_are_cleaned() {
+        let s = SavedHistory::from_lists(
+            vec!["javascript:x".into(), "https://a.test/".into()],
+            urls(&["c"]),
+        )
+        .unwrap();
+        assert_eq!(s.clone().into_lists(), (urls(&["a"]), urls(&["c"])));
+        assert!(SavedHistory::from_lists(vec!["data:,x".into()], vec![]).is_none());
     }
 }

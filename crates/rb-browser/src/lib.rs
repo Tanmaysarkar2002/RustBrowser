@@ -102,6 +102,11 @@ impl<E: Engine> Browser<E> {
             }
         }
 
+        if act.from_state.is_loaded() {
+            // A snapshot on a loaded tab was taken for a session save at a
+            // quit that did not happen; the page itself is newer.
+            self.tabs.tab_mut(id)?.snapshot = None;
+        }
         match act.from_state {
             TabState::Active => {}
             TabState::Hidden => self.engine.execute(Command::SetVisible {

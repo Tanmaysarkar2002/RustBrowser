@@ -10,7 +10,7 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 > - a URL bar, and a Ctrl+K command bar that searches open tabs, opens addresses and runs commands;
 > - docked DevTools;
 > - ad blocking;
-> - tab freezing and discarding, where a discarded tab keeps its form fields, rich-text editors, scroll position ([ADR 0005](docs/adr/0005-page-snapshots.md)) and back/forward history ([ADR 0008](docs/adr/0008-saved-history.md)).
+> - tab freezing and discarding, where a discarded tab keeps its form fields, rich-text editors, scroll position ([ADR 0005](docs/adr/0005-page-snapshots.md)) and back/forward history ([ADR 0008](docs/adr/0008-saved-history.md)). These survive a restart, encrypted with a key kept in the OS keychain ([ADR 0009](docs/adr/0009-encrypted-page-state.md)).
 >
 > Measured against Chrome 158 on the same session: 428 MB vs 1,136 MB after discarding background tabs, and rich-text editors survive the discard ([benchmark](docs/benchmarks/ferro-vs-chrome.md)).
 >

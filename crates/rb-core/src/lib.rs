@@ -170,8 +170,8 @@ mod tests {
 /// user's work back: edited form fields and the scroll position.
 ///
 /// The engine writes and reads `data`; the core only stores it. It can hold
-/// whatever the user typed, so it is never logged (see the `Debug` impl) and,
-/// for now, never written to disk.
+/// whatever the user typed, so it is never logged (see the `Debug` impl) and
+/// is written to disk only encrypted (ADR 0009).
 #[derive(Clone, PartialEq, Eq)]
 pub struct PageSnapshot {
     /// The page the snapshot belongs to. It is only restored into this URL.

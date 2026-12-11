@@ -21,6 +21,7 @@ use tracing::{debug, error, info, warn};
 
 const UI_WIDTH: i32 = 260;
 const TICK_MS: i64 = 1_000;
+const QUIT_TICK_MS: i64 = 20;
 /// Run the lifecycle planner every N ticks.
 const PLAN_EVERY_TICKS: u32 = 30;
 /// Sample memory (for the sidebar meter and the planner) every N ticks.
@@ -40,12 +41,20 @@ const CARD_GAP: i32 = 8;
 const GROUND: u32 = 0xFFE9_E8E4;
 /// Save the session at most this often while it keeps changing.
 const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(2);
+/// At quit, how long open tabs get to hand over their snapshots before the
+/// window closes anyway. Each page has 2 s (the engine's limit); they run
+/// side by side.
+const QUIT_SNAPSHOT_LIMIT: Duration = Duration::from_secs(3);
 
 struct Config {
     /// `--urls`: opened as new tabs (after the restored session); the first is shown.
     urls: Vec<String>,
     /// The session file, or `None` with `--no-session` and in scenarios.
     session: Option<PathBuf>,
+    /// Encrypts page state in the session (ADR 0009). `None` with
+    /// `--no-page-state`, or when the OS keychain cannot give a key: page
+    /// state then stays in memory only.
+    page_state_key: Option<rb_vault::Key>,
     home: String,
     style: ContentStyle,
     privacy: Option<Arc<PrivacyEngine>>,
@@ -88,6 +97,10 @@ struct Shell {
     /// Set inside `tick`; the window is closed once `APP` is no longer borrowed,
     /// because CEF calls `can_close` synchronously from `Window::close`.
     close_requested: bool,
+    /// The window was asked to close; open tabs are snapshotted first.
+    quit_asked: Cell<bool>,
+    /// When the quit snapshots started, and so when to stop waiting.
+    quit_deadline: Option<Instant>,
     session: Option<SessionFile>,
     palette: Option<Palette>,
     /// Masks that round the cards' corners, in `Corner::ALL` order: four for
@@ -112,8 +125,22 @@ struct Palette {
 /// Where the session is saved, and what was saved last.
 struct SessionFile {
     path: PathBuf,
+    /// What was saved last: the session JSON plus a fingerprint of the
+    /// snapshots (see `save_session`).
     last: RefCell<String>,
     last_saved: Cell<Option<Instant>>,
+    /// Seals page state; `None` keeps it in memory only.
+    key: Option<rb_vault::Key>,
+    /// Page state found in the file that this run cannot decrypt because the
+    /// keychain gave no key: written back unchanged, so a keychain that is
+    /// locked today does not destroy what was typed.
+    carried: RefCell<Option<String>>,
+}
+
+impl SessionFile {
+    fn page_state_on(&self) -> bool {
+        self.key.is_some()
+    }
 }
 
 thread_local! {
@@ -207,6 +234,19 @@ fn read_config(cmd_line: &CommandLine) -> Config {
                 PathBuf::from(custom)
             })
         };
+    let page_state_key = match &session {
+        Some(path) if cmd_line.has_switch(Some(&CefString::from("no-page-state"))) == 0 => {
+            let keychain = rb_vault::OsKeychain::for_profile(&path.to_string_lossy());
+            match keychain.load_or_create() {
+                Ok(key) => Some(key),
+                Err(e) => {
+                    warn!(error = %e, "no key for page state: typed text and tab history stay in memory only");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     let scenario_out = Some(switch(cmd_line, "scenario-out"))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "scenario-report.md".into());
@@ -224,6 +264,7 @@ fn read_config(cmd_line: &CommandLine) -> Config {
     Config {
         urls,
         session,
+        page_state_key,
         home,
         style,
         privacy,
@@ -284,8 +325,27 @@ impl Shell {
     /// or right away with `now`. Takes `&self` so `can_close` can call it.
     fn save_session(&self, now: bool) {
         let Some(file) = &self.session else { return };
-        let session = rb_session::capture(self.browser.tabs(), self.workspace);
-        let json = serde_json::to_string(&session).unwrap_or_default();
+        let tabs = self.browser.tabs();
+        let mut session = rb_session::capture(tabs, self.workspace);
+        let mut json = serde_json::to_string(&session).unwrap_or_default();
+        // Snapshots change without the session changing (a discard). A new
+        // snapshot is a new allocation, so its address and length tell it
+        // apart without hashing megabytes every tick. Histories change only
+        // with a URL, which the JSON already shows.
+        if file.page_state_on() {
+            for t in tabs.tabs() {
+                if let Some(snap) = &t.snapshot {
+                    use std::fmt::Write as _;
+                    let _ = write!(
+                        json,
+                        "|{}:{:p}:{}",
+                        t.id,
+                        snap.data.as_ptr(),
+                        snap.data.len()
+                    );
+                }
+            }
+        }
         if *file.last.borrow() == json {
             return;
         }
@@ -297,9 +357,21 @@ impl Shell {
         {
             return; // Still changed on the next tick, so saved then.
         }
+        session.page_state = match &file.key {
+            Some(key) => {
+                let engine = self.browser.engine();
+                let state = rb_session::page_state::capture(tabs, |id| engine.export_history(id));
+                (!state.pages.is_empty()).then(|| rb_session::page_state::seal(&state, key))
+            }
+            None => file.carried.borrow().clone(),
+        };
         match rb_session::save(&file.path, &session) {
             Ok(()) => {
-                debug!(tabs = session.tab_count(), "session saved");
+                debug!(
+                    tabs = session.tab_count(),
+                    page_state = session.page_state.is_some(),
+                    "session saved"
+                );
                 *file.last.borrow_mut() = json;
                 file.last_saved.set(Some(Instant::now()));
             }
@@ -307,15 +379,71 @@ impl Shell {
         }
     }
 
+    /// At quit, snapshot every open tab so the saved session keeps what was
+    /// typed (ADR 0009). Called each tick once a close is asked for; true
+    /// when the window may close.
+    fn quit_snapshots_done(&mut self) -> bool {
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(SessionFile::page_state_on)
+        {
+            return true;
+        }
+        let now = self.now();
+        match self.quit_deadline {
+            None => {
+                let started = self.browser.engine_mut().snapshot_open_tabs();
+                info!(tabs = started, "saving open tabs before closing");
+                self.quit_deadline = Some(Instant::now() + QUIT_SNAPSHOT_LIMIT);
+                started == 0 && self.browser.engine().snapshots_pending() == 0
+            }
+            Some(deadline) => {
+                self.browser.pump_events(now);
+                let pending = self.browser.engine().snapshots_pending();
+                if pending > 0 && Instant::now() >= deadline {
+                    warn!(pending, "closing without the last snapshots");
+                }
+                pending == 0 || Instant::now() >= deadline
+            }
+        }
+    }
+
     /// Restore the saved session, if any. Returns the tab to show.
     fn restore_session(&mut self) -> Option<rb_core::TabId> {
-        let path = self.session.as_ref()?.path.clone();
+        let file = self.session.as_ref()?;
+        let path = file.path.clone();
         match rb_session::load(&path) {
             Ok(Some(session)) if session.tab_count() > 0 => {
-                let restored = rb_session::restore(&session, self.now());
+                let page = match (&session.page_state, &file.key) {
+                    (Some(blob), Some(key)) => match rb_session::page_state::open(blob, key) {
+                        Ok(page) => Some(page),
+                        Err(e) => {
+                            // A different key (the keychain was reset) can never
+                            // open it; it is dropped at the next save.
+                            warn!(error = %e, "saved page state could not be opened; not restored");
+                            None
+                        }
+                    },
+                    (Some(blob), None) => {
+                        *file.carried.borrow_mut() = Some(blob.clone());
+                        None
+                    }
+                    (None, _) => None,
+                };
+                let restored = rb_session::restore(&session, page.as_ref(), self.now());
                 *self.browser.tabs_mut() = restored.store;
                 self.workspace = restored.current;
-                info!(tabs = session.tab_count(), path = %path.display(), "session restored");
+                let engine = self.browser.engine_mut();
+                for (tab, (back, forward)) in restored.histories {
+                    engine.import_history(tab, back, forward);
+                }
+                info!(
+                    tabs = session.tab_count(),
+                    pages = page.as_ref().map_or(0, |p| p.pages.len()),
+                    path = %path.display(),
+                    "session restored"
+                );
                 restored.active.or_else(|| {
                     self.browser
                         .tabs()
@@ -1279,9 +1407,18 @@ fn drain_ui_inbox() {
     });
 }
 
+/// The tick loop. It runs every `TICK_MS`, and every `QUIT_TICK_MS` while
+/// a quit waits for snapshots, which take a few CDP round trips each.
 fn schedule_tick() {
-    let mut task = TickTask::new();
+    let mut task = TickTask::new(true);
     post_delayed_task(ThreadId::UI, Some(&mut task), TICK_MS);
+}
+
+/// One tick now, outside the loop, to start a quit without waiting for the
+/// next regular tick. It keeps itself going only while the quit is pending.
+fn kick_quit() {
+    let mut task = TickTask::new(false);
+    post_delayed_task(ThreadId::UI, Some(&mut task), 0);
 }
 
 /// Put four corner masks on the corners of `card` (window coordinates), or
@@ -1560,12 +1697,16 @@ fn build_window(window: Window) {
         scenario: None,
         scenario_out: config.scenario_out.clone(),
         close_requested: false,
+        quit_asked: Cell::new(false),
+        quit_deadline: None,
         palette,
         corners,
         session: config.session.clone().map(|path| SessionFile {
             path,
             last: RefCell::new(String::new()),
             last_saved: Cell::new(None),
+            key: config.page_state_key.clone(),
+            carried: RefCell::new(None),
         }),
     };
 
@@ -1704,6 +1845,14 @@ wrap_window_delegate! {
                 }
                 if !CLOSING.get() {
                     if let Some(app) = app.as_ref() {
+                        if app.session.as_ref().is_some_and(SessionFile::page_state_on) {
+                            // Snapshot open tabs first (the tick task does
+                            // it, then closes the window again).
+                            if !app.quit_asked.replace(true) {
+                                kick_quit();
+                            }
+                            return 0;
+                        }
                         app.save_session(true);
                     }
                 }
@@ -1833,37 +1982,45 @@ wrap_task! {
 }
 
 wrap_task! {
-    struct TickTask;
+    struct TickTask {
+        // The regular loop (true), or a one-off kick that ends with the quit.
+        repeat: bool,
+    }
 
     impl Task {
         fn execute(&self) {
             // Returns the window to close, if any, so that `Window::close` (which
             // calls `can_close` synchronously) runs after the borrow has ended.
-            let (alive, close) = APP.with(|cell| match cell.try_borrow_mut() {
+            let (alive, close, quitting) = APP.with(|cell| match cell.try_borrow_mut() {
                 Ok(mut app) => match app.as_mut() {
                     Some(app) => {
-                        if app.close_requested {
-                            if !CLOSING.get() {
+                        let mut quitting = false;
+                        if (app.close_requested || app.quit_asked.get()) && !CLOSING.get() {
+                            if app.quit_snapshots_done() {
                                 app.save_session(true);
+                                CLOSING.set(true);
+                            } else {
+                                quitting = true;
                             }
-                            CLOSING.set(true);
                         } else if !CLOSING.get() {
                             app.tick();
                         }
-                        (true, CLOSING.get().then(|| app.window.clone()))
+                        (true, CLOSING.get().then(|| app.window.clone()), quitting)
                     }
-                    None => (false, None),
+                    None => (false, None, false),
                 },
                 // Busy (re-entered from a CEF callback): skip this tick.
-                Err(_) => (true, None),
+                Err(_) => (true, None, false),
             });
             if let Some(window) = close {
                 window.close();
             } else {
                 drain_ui_inbox();
             }
-            if alive {
-                schedule_tick();
+            if alive && (self.repeat || quitting) {
+                let mut task = TickTask::new(self.repeat);
+                let delay = if quitting { QUIT_TICK_MS } else { TICK_MS };
+                post_delayed_task(ThreadId::UI, Some(&mut task), delay);
             }
         }
     }

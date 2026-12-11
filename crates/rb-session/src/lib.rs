@@ -9,9 +9,13 @@
 //! Restored tabs come back **unloaded**: only the tab that was showing is
 //! loaded at startup, so restoring a hundred tabs costs nothing up front.
 //!
+//! Page state (what was typed into tabs, and their back/forward history) is
+//! saved only encrypted, inside the same file (see `page_state` and ADR 0009).
+//!
 //! Not saved: lifecycle states and page signals (they describe a running
-//! page), form snapshots (memory only until there is encrypted storage, see
-//! ADR 0005), and back/forward history (not reachable through CEF yet).
+//! page).
+
+pub mod page_state;
 
 use rb_core::{Millis, TabId, WorkspaceId};
 use rb_tabs::TabStore;
@@ -35,6 +39,9 @@ pub struct Session {
     #[serde(default)]
     pub current: usize,
     pub workspaces: Vec<SavedWorkspace>,
+    /// The tabs' page state, encrypted (`page_state::seal`), as base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_state: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135,6 +142,7 @@ pub fn capture(store: &TabStore, current: WorkspaceId) -> Session {
         version: FORMAT_VERSION,
         current: current_index,
         workspaces,
+        page_state: None,
     }
 }
 
@@ -146,15 +154,21 @@ pub struct Restored {
     pub current: WorkspaceId,
     /// The tab to load and show in it, if any.
     pub active: Option<TabId>,
+    /// Back/forward history to hand to the engine, from the page state.
+    pub histories: Vec<(TabId, page_state::History)>,
 }
 
 /// Rebuild the tab model. Every tab starts unloaded. Tolerant of hand-edited
 /// files: bad indexes are ignored and `javascript:` URLs are dropped. An
 /// empty session gives one empty workspace called "Main".
-pub fn restore(session: &Session, now: Millis) -> Restored {
+///
+/// `page` is the session's decrypted page state, if any: snapshots go back
+/// onto their tabs, and histories are returned for the engine.
+pub fn restore(session: &Session, page: Option<&page_state::PageState>, now: Millis) -> Restored {
     let mut store = TabStore::new();
     let mut current = None;
     let mut active = None;
+    let mut all_ids = Vec::with_capacity(session.workspaces.len());
     for (wi, saved) in session.workspaces.iter().enumerate() {
         let ws = store.add_workspace(saved.name.clone());
         let _ = store.set_workspace_style(ws, saved.color, saved.icon.clone());
@@ -204,7 +218,11 @@ pub fn restore(session: &Session, now: Millis) -> Restored {
             current = Some(ws);
             active = ws_active;
         }
+        all_ids.push(ids);
     }
+    let histories = page
+        .map(|p| page_state::apply(session, p, &all_ids, &mut store))
+        .unwrap_or_default();
     let current = match current.or_else(|| store.workspaces().next().map(|w| w.id)) {
         Some(ws) => ws,
         None => store.add_workspace("Main"),
@@ -213,6 +231,7 @@ pub fn restore(session: &Session, now: Millis) -> Restored {
         store,
         current,
         active,
+        histories,
     }
 }
 
@@ -375,7 +394,7 @@ mod tests {
         let (store, main) = sample();
         let session = capture(&store, main);
         assert_eq!(session.tab_count(), 4);
-        let r = restore(&session, Millis(100));
+        let r = restore(&session, None, Millis(100));
         // Same session again, ids aside.
         assert_eq!(capture(&r.store, r.current), session);
 
@@ -396,7 +415,7 @@ mod tests {
                 "tabs":[{"url":"JavaScript:alert(1)"},{"url":"https://ok.example/","group":4}]}]}"#,
         )
         .unwrap();
-        let r = restore(&session, Millis::ZERO);
+        let r = restore(&session, None, Millis::ZERO);
         let urls: Vec<_> = r
             .store
             .tabs_in(r.current)
@@ -411,7 +430,9 @@ mod tests {
                 version: 1,
                 current: 0,
                 workspaces: vec![],
+                page_state: None,
             },
+            None,
             Millis::ZERO,
         );
         assert_eq!(empty.store.workspace(empty.current).unwrap().name, "Main");

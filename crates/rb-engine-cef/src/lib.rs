@@ -201,8 +201,9 @@ pub struct CefEngine {
     cdp_observers: HashMap<TabId, Registration>,
     /// Per-tab audible state, shared with the tab's CDP observer.
     audio: HashMap<TabId, Arc<Mutex<AudioTracker>>>,
-    /// Tabs being discarded: their view waits here, still loaded, until the
-    /// page's snapshot arrives.
+    /// Snapshots in progress. A tab being discarded parks its view here,
+    /// still loaded, until the snapshot arrives; a tab snapshotted for the
+    /// session (`snapshot_open_tabs`) keeps its view in `views`.
     discarding: HashMap<TabId, Discarding>,
     /// Back/forward history of tabs that were discarded (see history.rs).
     saved_history: HashMap<TabId, history::SavedHistory>,
@@ -222,7 +223,9 @@ const CLOSE_GRACE: Duration = Duration::from_millis(300);
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Discarding {
-    view: BrowserView,
+    /// The parked view of a tab being discarded; `None` when the tab stays
+    /// open and only its snapshot is wanted.
+    view: Option<BrowserView>,
     /// The CDP call in flight for `step`.
     message_id: i32,
     step: SnapStep,
@@ -277,7 +280,11 @@ impl CefEngine {
     /// The tab's browser host, including a view parked while it is being
     /// discarded (its snapshot still needs CDP).
     fn host(&self, tab: TabId) -> Result<BrowserHost, EngineError> {
-        let parked = || self.discarding.get(&tab).and_then(|d| d.view.browser());
+        let parked = || {
+            self.discarding
+                .get(&tab)
+                .and_then(|d| d.view.as_ref()?.browser())
+        };
         self.browser(tab)
             .ok()
             .or_else(parked)
@@ -317,19 +324,86 @@ impl CefEngine {
         if !self.views.contains_key(&tab) {
             return Err(EngineError::NoView(tab));
         }
+        if let Some(old) = self.discarding.remove(&tab) {
+            self.shared.awaited().remove(&old.message_id);
+        }
         let message_id = self.cdp(tab, "Page.getFrameTree", serde_json::json!({}))?;
         self.shared.awaited().insert(message_id, None);
         let view = self.views.remove(&tab).ok_or(EngineError::NoView(tab))?;
         self.discarding.insert(
             tab,
             Discarding {
-                view,
+                view: Some(view),
                 message_id,
                 step: SnapStep::FrameTree,
                 deadline: Instant::now() + SNAPSHOT_TIMEOUT,
             },
         );
         Ok(())
+    }
+
+    /// Snapshot every open tab without closing it, so a session saved at
+    /// quit keeps what was typed (ADR 0009). Each result arrives as an
+    /// `EngineEvent::Snapshot`; `snapshots_pending` says when all are in.
+    /// Returns how many were started.
+    pub fn snapshot_open_tabs(&mut self) -> usize {
+        let tabs: Vec<TabId> = self
+            .views
+            .keys()
+            .filter(|t| !self.discarding.contains_key(t))
+            .copied()
+            .collect();
+        let mut started = 0;
+        for tab in tabs {
+            match self.cdp(tab, "Page.getFrameTree", serde_json::json!({})) {
+                Ok(message_id) => {
+                    self.shared.awaited().insert(message_id, None);
+                    self.discarding.insert(
+                        tab,
+                        Discarding {
+                            view: None,
+                            message_id,
+                            step: SnapStep::FrameTree,
+                            deadline: Instant::now() + SNAPSHOT_TIMEOUT,
+                        },
+                    );
+                    started += 1;
+                }
+                Err(e) => debug!(%tab, error = %e, "could not start a snapshot"),
+            }
+        }
+        started
+    }
+
+    /// Snapshots (discards included) still waiting for the page.
+    pub fn snapshots_pending(&self) -> usize {
+        self.discarding.len()
+    }
+
+    /// The tab's back and forward lists (back oldest first, forward nearest
+    /// first): Chromium's entries around the page plus any saved from
+    /// earlier discards or a restored session. For saving the session.
+    pub fn export_history(&self, tab: TabId) -> Option<(Vec<String>, Vec<String>)> {
+        let saved = self.saved_history.get(&tab);
+        match self.host(tab).ok().and_then(|h| live_history(&h)) {
+            Some((entries, current)) => {
+                history::SavedHistory::capture(saved, &entries, current).map(|s| s.into_lists())
+            }
+            None => saved.map(|s| s.clone().into_lists()),
+        }
+    }
+
+    /// Back and forward lists from a restored session, for a tab whose view
+    /// does not exist yet: they work as if the tab had been discarded.
+    pub fn import_history(&mut self, tab: TabId, back: Vec<String>, forward: Vec<String>) {
+        match history::SavedHistory::from_lists(back, forward) {
+            Some(saved) => {
+                self.saved_history.insert(tab, saved);
+            }
+            None => {
+                self.saved_history.remove(&tab);
+            }
+        }
     }
 
     /// Finish discards whose snapshot arrived; call off those whose snapshot
@@ -362,6 +436,25 @@ impl CefEngine {
             let Some(d) = self.discarding.remove(&tab) else {
                 continue;
             };
+            let Some(view) = d.view else {
+                // A snapshot for the session: the tab stays open.
+                match outcome {
+                    Ok(mut snap) => {
+                        if let Some(pending) = self.shared.restores().get(&tab) {
+                            if snap.fields == 0 && pending.fields > 0 {
+                                snap = pending.clone();
+                            }
+                        }
+                        debug!(%tab, fields = snap.fields, "snapshot taken for the session");
+                        events.push(EngineEvent::Snapshot {
+                            tab,
+                            snapshot: snap,
+                        });
+                    }
+                    Err(e) => debug!(%tab, error = %e, "session snapshot failed"),
+                }
+                continue;
+            };
             match outcome {
                 Ok(mut snap) => {
                     // A restore that never ran (the page did not load its URL
@@ -373,8 +466,7 @@ impl CefEngine {
                         }
                     }
                     // Keep back/forward history around the page.
-                    if let Some((entries, current)) = d
-                        .view
+                    if let Some((entries, current)) = view
                         .browser()
                         .and_then(|b| b.host())
                         .and_then(|h| live_history(&h))
@@ -391,11 +483,11 @@ impl CefEngine {
                         tab,
                         snapshot: snap,
                     });
-                    self.destroy_view(tab, d.view);
+                    self.destroy_view(tab, view);
                 }
                 Err(e) => {
                     warn!(%tab, error = %e, "snapshot failed; keeping the page");
-                    self.views.insert(tab, d.view);
+                    self.views.insert(tab, view);
                     if let Err(e) = self.cdp(
                         tab,
                         "Page.setWebLifecycleState",
@@ -447,7 +539,10 @@ impl CefEngine {
         // Ask every browser, not just until the first refusal: each must start closing.
         self.shared.shutting_down.store(true, Ordering::Release);
         let mut all = true;
-        let parked = self.discarding.iter().map(|(tab, d)| (tab, &d.view));
+        let parked = self
+            .discarding
+            .iter()
+            .filter_map(|(tab, d)| Some((tab, d.view.as_ref()?)));
         for (tab, host) in self
             .views
             .iter()
@@ -709,16 +804,13 @@ impl CefEngine {
                 self.close_devtools(tab, &host);
             }
         }
+        let job = self.discarding.remove(&tab);
+        if let Some(d) = &job {
+            self.shared.awaited().remove(&d.message_id);
+        }
         let bv = match self.views.remove(&tab) {
             Some(bv) => bv,
-            None => {
-                let d = self
-                    .discarding
-                    .remove(&tab)
-                    .ok_or(EngineError::NoView(tab))?;
-                self.shared.awaited().remove(&d.message_id);
-                d.view
-            }
+            None => job.and_then(|d| d.view).ok_or(EngineError::NoView(tab))?,
         };
         self.destroy_view(tab, bv);
         Ok(())
@@ -786,12 +878,17 @@ impl Engine for CefEngine {
                 if self.views.contains_key(&tab) {
                     return Err(EngineError::ViewExists(tab));
                 }
-                if let Some(d) = self.discarding.remove(&tab) {
+                if let Some(Discarding {
+                    view: Some(view),
+                    message_id,
+                    ..
+                }) = self.discarding.remove(&tab)
+                {
                     // Back before the snapshot arrived: the page is still
                     // there, so keep it instead of reloading.
                     debug!(%tab, "discard called off: tab reopened first");
-                    self.shared.awaited().remove(&d.message_id);
-                    self.views.insert(tab, d.view);
+                    self.shared.awaited().remove(&message_id);
+                    self.views.insert(tab, view);
                     self.cdp(
                         tab,
                         "Page.setWebLifecycleState",
