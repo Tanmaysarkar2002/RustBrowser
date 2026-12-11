@@ -25,6 +25,8 @@ mod corners;
 #[cfg(target_os = "linux")]
 mod palette;
 #[cfg(target_os = "linux")]
+mod profile_prefs;
+#[cfg(target_os = "linux")]
 mod scenario;
 #[cfg(target_os = "linux")]
 mod shell;

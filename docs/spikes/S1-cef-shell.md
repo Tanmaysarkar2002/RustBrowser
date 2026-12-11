@@ -50,7 +50,7 @@ Ctrl+K, or the search button in the sidebar, opens a floating command bar over t
 - **Matching.** Fuzzy matching on titles and URLs: letters in order, with bonuses for word starts, runs, prefix and substring matches. Command keywords match by prefix only.
 - **Safe choices.** Choosing an entry sends its id back. The shell resolves it against the current state, so a stale entry (a closed tab, say) does nothing.
 - **Shortcuts in our UI.** The UI views now have the same keyboard handler as tabs, so shortcuts work while focus is in the sidebar, toolbar or command bar. This fixes an open gap.
-- **Privacy note.** The extra `www.google.com` connections seen in one run came from opening Chrome DevTools, not from the command bar. A run without DevTools made none.
+- **Privacy note.** The `www.google.com` connections once seen with DevTools open were Chromium's search engine preconnect, now disabled (see S2, privacy note).
 
 ## Original run instructions
 

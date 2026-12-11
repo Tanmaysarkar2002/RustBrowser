@@ -77,9 +77,12 @@ The proxy log and a Chromium net-log showed background requests the user never a
 - `redirector.gvt1.com` (spellcheck dictionary);
 - a preconnect to `www.google.com`.
 
-The shell now passes `disable-background-networking`, `disable-component-update`, `disable-domain-reliability`, `disable-breakpad`, `metrics-recording-only`, `no-pings`, and `disable-features=NetworkTimeServiceQuerying,AimEnabled,AimServerEligibility…`. That removed the first three. **Still open:**
-- **Spellcheck dictionary download:** the `disable-spell-checking` switch had no effect, and setting the spellcheck prefs on the global request context was refused. Next idea: ship our own dictionaries, or set the prefs on a per-profile request context.
-- **`www.google.com` preconnect:** probably the default search engine. It goes away once we ship our own search provider setting.
+The shell now passes `disable-background-networking`, `disable-component-update`, `disable-domain-reliability`, `disable-breakpad`, `metrics-recording-only`, `no-pings`, and `disable-features=NetworkTimeServiceQuerying,AimEnabled,AimServerEligibility…`. That removed the first three. The last two were fixed later (net-log, Ferro on CEF 158; checked with DevTools open too):
+- **`www.google.com` preconnect:** Chromium preconnects to the default search engine every few seconds (`is_preconnect: true`, no request behind it). Fixed by adding the `PreconnectToSearch` feature to the disabled list.
+- **Spellcheck dictionary download:** neither the `disable-spell-checking` switch nor CEF's runtime `set_preference` worked (it refused every preference we tried, even `intl.accept_languages`). Ferro now writes `spellcheck.dictionaries = []`, `browser.enable_spellchecking = false` and `net.network_prediction_options = 2` (no preconnect or prefetch guesses) into the profile's `Preferences` file before Chromium starts (`apps/ferro/src/profile_prefs.rs`). Spellcheck stays off until Ferro ships dictionaries itself.
+- **Found on the way:** CEF passes its own `--disable-features` list, and Chromium reads only the last one, so ours had been cancelling CEF's (`LensOverlay` and others). The shell now merges the two lists.
+
+After these, a net-log of a full run shows connections only to the sites opened.
 
 ## Form snapshots (after S2)
 

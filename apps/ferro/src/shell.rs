@@ -138,6 +138,11 @@ pub fn run() -> ExitCode {
         )
         .init();
 
+    // Before Chromium reads the profile.
+    if let Err(e) = crate::profile_prefs::write(std::path::Path::new(&profile_dir())) {
+        warn!(error = %e, "could not set privacy preferences");
+    }
+
     let config = read_config(&cmd_line);
     CONFIG.with(|c| *c.borrow_mut() = Some(config));
 
@@ -1493,10 +1498,12 @@ wrap_app! {
                 for switch in PRIVACY_SWITCHES {
                     cmd.append_switch(Some(&CefString::from(*switch)));
                 }
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("disable-features")),
-                    Some(&CefString::from(PRIVACY_DISABLED_FEATURES)),
-                );
+                // Chromium reads only the last --disable-features: add to
+                // the list CEF already passes instead of replacing it.
+                let name = CefString::from("disable-features");
+                let existing = CefString::from(&cmd.switch_value(Some(&name))).to_string();
+                let merged = merge_features(&existing, PRIVACY_DISABLED_FEATURES);
+                cmd.append_switch_with_value(Some(&name), Some(&CefString::from(merged.as_str())));
             }
         }
     }
@@ -1518,9 +1525,22 @@ const PRIVACY_SWITCHES: &[&str] = &[
 
 /// Chromium features behind further startup traffic seen in a net-log (spike
 /// S2): secure network time (clients2.google.com/time) and the omnibox AI-mode
-/// eligibility check (www.google.com/async/folae). Still open: the spellcheck
-/// dictionary download (redirector.gvt1.com) and a www.google.com preconnect.
-const PRIVACY_DISABLED_FEATURES: &str = "NetworkTimeServiceQuerying,AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimServerRequestOnIdentityChangeEnabled";
+/// eligibility check (www.google.com/async/folae). Spike S5 (net-log): the
+/// preconnects to the default search engine (www.google.com) every few
+/// seconds (PreconnectToSearch). The spellcheck dictionary download and
+/// network prediction are preferences: see `profile_prefs`.
+const PRIVACY_DISABLED_FEATURES: &str = "PreconnectToSearch,NetworkTimeServiceQuerying,AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimServerRequestOnIdentityChangeEnabled";
+
+/// Comma-separated feature lists `a` and `b` joined, without repeats.
+fn merge_features(a: &str, b: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for f in a.split(',').chain(b.split(',')).map(str::trim) {
+        if !f.is_empty() && !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out.join(",")
+}
 
 wrap_browser_process_handler! {
     struct RbBrowserProcess;
@@ -1698,7 +1718,7 @@ wrap_task! {
 
 #[cfg(test)]
 mod tests {
-    use super::data_url;
+    use super::{data_url, merge_features};
 
     #[test]
     fn data_url_escapes_markup() {
@@ -1706,5 +1726,12 @@ mod tests {
             data_url("<p>a b#</p>"),
             "data:text/html;charset=utf-8,%3Cp%3Ea%20b%23%3C%2Fp%3E"
         );
+    }
+
+    #[test]
+    fn feature_lists_merge_without_repeats() {
+        assert_eq!(merge_features("A,B", "B,C"), "A,B,C");
+        assert_eq!(merge_features("", "C"), "C");
+        assert_eq!(merge_features("A, ,", ""), "A");
     }
 }
