@@ -1303,6 +1303,8 @@ dependencies = [
  "rb-lifecycle",
  "rb-metrics",
  "rb-privacy",
+ "serde",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]

@@ -55,6 +55,10 @@ pub struct Shared {
     live: AtomicUsize,
     /// Set by `try_close_all`: from then on `do_close` lets CEF close the window.
     shutting_down: AtomicBool,
+    /// Called on the UI thread with each message the browser UI page sends.
+    on_ui_message: fn(&str),
+    /// Requests blocked per tab since its last main-frame navigation.
+    blocked: Mutex<HashMap<TabId, u32>>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -66,14 +70,29 @@ impl std::fmt::Debug for Shared {
 }
 
 impl Shared {
-    pub fn new(privacy: Option<Arc<PrivacyEngine>>, on_shortcut: fn(Shortcut)) -> Arc<Self> {
+    pub fn new(
+        privacy: Option<Arc<PrivacyEngine>>,
+        on_shortcut: fn(Shortcut),
+        on_ui_message: fn(&str),
+    ) -> Arc<Self> {
         Arc::new(Self {
             events: Mutex::new(Vec::new()),
             privacy,
             on_shortcut,
             live: AtomicUsize::new(0),
             shutting_down: AtomicBool::new(false),
+            on_ui_message,
+            blocked: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Requests blocked in `tab` since its current page started loading.
+    pub fn blocked_count(&self, tab: TabId) -> u32 {
+        self.blocked_map().get(&tab).copied().unwrap_or(0)
+    }
+
+    fn blocked_map(&self) -> std::sync::MutexGuard<'_, HashMap<TabId, u32>> {
+        self.blocked.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Browsers that exist right now, tabs and UI alike.
@@ -207,6 +226,18 @@ impl CefEngine {
         self.shared.live_browsers()
     }
 
+    /// Requests blocked by shields on the tab's current page.
+    pub fn blocked_count(&self, tab: TabId) -> u32 {
+        self.shared.blocked_count(tab)
+    }
+
+    /// (can go back, can go forward) for a loaded tab.
+    pub fn history_state(&self, tab: TabId) -> (bool, bool) {
+        self.browser(tab)
+            .map(|b| (b.can_go_back() != 0, b.can_go_forward() != 0))
+            .unwrap_or((false, false))
+    }
+
     pub fn view_count(&self) -> usize {
         self.views.len()
     }
@@ -214,6 +245,7 @@ impl CefEngine {
     fn remove_view(&mut self, tab: TabId) -> Result<(), EngineError> {
         let bv = self.views.remove(&tab).ok_or(EngineError::NoView(tab))?;
         self.cdp_observers.remove(&tab);
+        self.shared.blocked_map().remove(&tab);
         if let Some(host) = bv.browser().and_then(|b| b.host()) {
             // Force: skip beforeunload. The planner never discards tabs that registered one.
             host.close_browser(1);
@@ -409,6 +441,42 @@ wrap_client! {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(UiLifeSpan::new(self.shared.clone()))
         }
+
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(UiDisplay::new(self.shared.clone()))
+        }
+    }
+}
+
+/// Prefix of UI → core messages. The UI page writes `console.debug(prefix + json)`.
+/// Interim channel (no renderer-side code needed): only the UI view's own client
+/// listens, so web content in tabs cannot send these. To be replaced by a
+/// CefMessageRouter-style IPC once the helper process carries Rust code.
+pub const UI_MESSAGE_PREFIX: &str = "rb-ui:";
+
+wrap_display_handler! {
+    struct UiDisplay {
+        shared: Arc<Shared>,
+    }
+
+    impl DisplayHandler {
+        fn on_console_message(
+            &self,
+            _browser: Option<&mut Browser>,
+            _level: LogSeverity,
+            message: Option<&CefString>,
+            _source: Option<&CefString>,
+            _line: i32,
+        ) -> i32 {
+            let Some(message) = message.map(|m| m.to_string()) else { return 0 };
+            match message.strip_prefix(UI_MESSAGE_PREFIX) {
+                Some(body) => {
+                    (self.shared.on_ui_message)(body);
+                    1 // handled: keep it out of the log
+                }
+                None => 0,
+            }
+        }
     }
 }
 
@@ -477,15 +545,19 @@ wrap_request_handler! {
         fn resource_request_handler(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             _request: Option<&mut Request>,
-            _is_navigation: i32,
+            is_navigation: i32,
             _is_download: i32,
             _request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut i32>,
         ) -> Option<ResourceRequestHandler> {
+            // A new top-level page starts a fresh shields count.
+            if is_navigation != 0 && frame.is_some_and(|f| f.is_main() != 0) {
+                self.shared.blocked_map().insert(self.tab, 0);
+            }
             let privacy = self.shared.privacy.clone()?;
-            Some(Shields::new(privacy))
+            Some(Shields::new(self.tab, self.shared.clone(), privacy))
         }
 
         fn on_render_process_terminated(
@@ -514,6 +586,8 @@ wrap_request_handler! {
 // only reads the privacy engine's current snapshot (no waiting on updates).
 wrap_resource_request_handler! {
     struct Shields {
+        tab: TabId,
+        shared: Arc<Shared>,
         privacy: Arc<PrivacyEngine>,
     }
 
@@ -535,7 +609,10 @@ wrap_resource_request_handler! {
             match self.privacy.decide(&url, &source, resource_type(request.resource_type())) {
                 Decision::Allow => ReturnValue::CONTINUE,
                 // TODO: serve redirect resources (no-op scripts) by rewriting the request URL.
-                Decision::Block | Decision::Redirect(_) => ReturnValue::CANCEL,
+                Decision::Block | Decision::Redirect(_) => {
+                    *self.shared.blocked_map().entry(self.tab).or_insert(0) += 1;
+                    ReturnValue::CANCEL
+                }
             }
         }
     }

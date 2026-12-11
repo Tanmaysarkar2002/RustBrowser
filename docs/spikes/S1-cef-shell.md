@@ -50,6 +50,12 @@ Open questions, each to be answered with evidence (screenshots, logs, numbers):
 ## Known gaps (planned)
 
 - Windows (needs the `bootstrap.exe` sandbox host) and macOS (needs helper app bundles and NSApplication setup). The binary refuses to run there rather than run unsandboxed.
-- No UI↔core IPC yet. The sidebar is static.
+- **UI bridge: done (interim channel).**
+  - Core → UI: on every change, the shell sends the whole sidebar state to the page as JSON (`rb.render(...)`).
+  - UI → core: the page sends typed commands (`console.debug("rb-ui:" + json)`). Only the UI view's own client reads them, so web pages in tabs can't send commands.
+  - Malformed or unknown commands are rejected (`apps/rustbrowser/src/ui.rs`, unit-tested).
+  - Page-supplied titles are rendered with `textContent`, and the UI page has a strict CSP.
+  - Replace with a message-router IPC once the helper process runs our Rust code (needed for form capture anyway).
+- Keyboard shortcuts work only while focus is in a tab, not in the sidebar.
 - Redirect resources (no-op scripts) are cancelled instead of served.
 - Per-tab memory attribution (renderer PID ↔ tab, spike S5).

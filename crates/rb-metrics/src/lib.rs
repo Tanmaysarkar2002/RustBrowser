@@ -222,9 +222,35 @@ pub fn sample_pressure(thresholds: PsiThresholds) -> io::Result<Pressure> {
     ));
 }
 
+/// `MemTotal` from `/proc/meminfo`, in bytes.
+pub fn parse_meminfo_total(text: &str) -> Option<u64> {
+    let line = text.lines().find(|l| l.starts_with("MemTotal:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+/// Physical memory installed (Linux: `MemTotal`).
+pub fn system_memory_total() -> io::Result<u64> {
+    #[cfg(target_os = "linux")]
+    return parse_meminfo_total(&std::fs::read_to_string("/proc/meminfo")?)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no MemTotal in /proc/meminfo"));
+    #[cfg(not(target_os = "linux"))]
+    return Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "system memory not yet implemented on this OS",
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meminfo_total() {
+        let text = "MemTotal:       16303428 kB\nMemFree:  1 kB\n";
+        assert_eq!(parse_meminfo_total(text), Some(16_303_428 * 1024));
+        assert_eq!(parse_meminfo_total("MemFree: 1 kB"), None);
+    }
 
     const SMAPS: &str = "\
 55d0a0000000-7ffd5b5fe000 ---p 00000000 00:00 0                          [rollup]

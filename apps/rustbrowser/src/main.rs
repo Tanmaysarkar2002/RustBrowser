@@ -23,6 +23,8 @@
 mod scenario;
 #[cfg(target_os = "linux")]
 mod shell;
+#[cfg(target_os = "linux")]
+mod ui;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

@@ -1,14 +1,16 @@
 //! The CEF-backed shell (Linux). See `main.rs` for usage.
 
 use crate::scenario::Scenario;
+use crate::ui::{self, UiCommand, UiMemory, UiState, UiTab};
 use cef::*;
 use rb_browser::Browser;
 use rb_core::{Millis, Pressure, TabState, WorkspaceId};
 use rb_engine::{Command, Engine};
-use rb_engine_cef::{CefEngine, ContentStyle, Shared, Shortcut};
+use rb_engine_cef::{CefEngine, ContentStyle, Shared, Shortcut, UI_MESSAGE_PREFIX};
 use rb_lifecycle::{Policy, SystemInfo};
 use rb_privacy::PrivacyEngine;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
@@ -16,8 +18,10 @@ use tracing::{debug, error, info, warn};
 
 const UI_WIDTH: i32 = 260;
 const TICK_MS: i64 = 1_000;
-/// Run the lifecycle planner (and sample memory) every N ticks.
+/// Run the lifecycle planner every N ticks.
 const PLAN_EVERY_TICKS: u32 = 30;
+/// Sample memory (for the sidebar meter and the planner) every N ticks.
+const MEMORY_EVERY_TICKS: u32 = 5;
 const SIDEBAR_HTML: &str = include_str!("ui/sidebar.html");
 
 struct Config {
@@ -40,6 +44,13 @@ struct Shell {
     started: Instant,
     ticks: u32,
     last_memory: Option<u64>,
+    last_pressure: Pressure,
+    system_memory: Option<u64>,
+    shields: bool,
+    /// The UI page has loaded (it sent `ready`); before that, state is not pushed.
+    ui_ready: bool,
+    /// Last state JSON sent to the UI, to skip identical updates.
+    ui_sent: String,
     scenario: Option<Scenario>,
     scenario_out: String,
     /// Set inside `tick`; the window is closed once `APP` is no longer borrowed,
@@ -54,6 +65,8 @@ thread_local! {
     /// Set once a window close has started. Browsers close asynchronously, so
     /// `can_close` refuses until they are gone and the tick task retries.
     static CLOSING: Cell<bool> = const { Cell::new(false) };
+    /// UI messages wait here if they arrive while `APP` is borrowed.
+    static UI_INBOX: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
 }
 
 pub fn run() -> ExitCode {
@@ -187,6 +200,145 @@ impl Shell {
         self.browser.tabs().workspace(self.workspace).ok()?.active
     }
 
+    /// Bring the window title and the sidebar up to date.
+    fn refresh(&mut self) {
+        self.update_title();
+        self.push_ui();
+    }
+
+    fn ui_state(&self) -> UiState {
+        let tabs = self.browser.tabs();
+        let active = self.active();
+        let active_tab = active.and_then(|id| tabs.tab(id).ok());
+        let (can_back, can_forward) =
+            active.map_or((false, false), |id| self.browser.engine().history_state(id));
+        let list: Vec<UiTab> = tabs
+            .tabs_in(self.workspace)
+            .map(|it| {
+                it.map(|t| UiTab {
+                    id: t.id.0,
+                    // Until the page reports a title, the store holds the URL.
+                    title: if t.title.is_empty() || t.title == t.url {
+                        ui::display_url(&t.url)
+                    } else {
+                        t.title.clone()
+                    },
+                    host: ui::host_of(&t.url),
+                    state: ui::state_name(t.state),
+                    audible: t.signals.audible,
+                })
+                .collect()
+            })
+            .unwrap_or_default();
+        let count = |names: &[&str]| list.iter().filter(|t| names.contains(&t.state)).count();
+        UiState {
+            active: active.map(|id| id.0),
+            url: active_tab.map(|t| t.url.clone()).unwrap_or_default(),
+            can_back,
+            can_forward,
+            blocked: active.map_or(0, |id| self.browser.engine().blocked_count(id)),
+            shields: self.shields,
+            memory: UiMemory {
+                bytes: self.last_memory,
+                system_bytes: self.system_memory,
+                live: count(&["active", "hidden"]),
+                frozen: count(&["frozen"]),
+                sleeping: count(&["sleeping", "unloaded"]),
+            },
+            tabs: list,
+        }
+    }
+
+    fn push_ui(&mut self) {
+        if !self.ui_ready {
+            return;
+        }
+        let json = match serde_json::to_string(&self.ui_state()) {
+            Ok(json) => json,
+            Err(e) => return error!(error = %e, "could not serialize UI state"),
+        };
+        if json == self.ui_sent {
+            return;
+        }
+        let Some(frame) = self.ui.browser().and_then(|b| b.main_frame()) else {
+            return;
+        };
+        // JSON is a valid JS expression; titles are rendered with textContent.
+        let code = format!("window.rb && rb.render({json});");
+        frame.execute_java_script(Some(&CefString::from(code.as_str())), None, 0);
+        self.ui_sent = json;
+    }
+
+    fn handle_ui(&mut self, body: &str) {
+        let command = match ui::parse_command(body) {
+            Ok(c) => c,
+            Err(e) => return warn!(error = %e, "ignoring malformed UI message"),
+        };
+        debug!(?command, "ui");
+        let now = self.now();
+        let tab = |id: u64| rb_core::TabId(id);
+        let result: Result<(), String> = match command {
+            UiCommand::Ready => {
+                self.ui_ready = true;
+                self.ui_sent.clear();
+                Ok(())
+            }
+            UiCommand::Activate { tab: id } => self
+                .browser
+                .activate(tab(id), now)
+                .map_err(|e| e.to_string()),
+            UiCommand::Close { tab: id } => self
+                .browser
+                .close(tab(id), now)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            UiCommand::NewTab => {
+                self.handle(Shortcut::NewTab);
+                Ok(())
+            }
+            UiCommand::Navigate { input } => match (ui::to_url(&input), self.active()) {
+                (Some(url), Some(id)) => self
+                    .browser
+                    .engine_mut()
+                    .execute(Command::Navigate { tab: id, url })
+                    .map_err(|e| e.to_string()),
+                (Some(url), None) => self
+                    .browser
+                    .open(self.workspace, &url, now)
+                    .and_then(|id| self.browser.activate(id, now))
+                    .map_err(|e| e.to_string()),
+                (None, _) => Ok(()),
+            },
+            UiCommand::Back | UiCommand::Forward => match self.active() {
+                Some(id) => {
+                    let cmd = if command == UiCommand::Back {
+                        Command::GoBack { tab: id }
+                    } else {
+                        Command::GoForward { tab: id }
+                    };
+                    self.browser
+                        .engine_mut()
+                        .execute(cmd)
+                        .map_err(|e| e.to_string())
+                }
+                None => Ok(()),
+            },
+            UiCommand::Reload => {
+                self.handle(Shortcut::Reload);
+                Ok(())
+            }
+            UiCommand::SleepOthers => {
+                self.handle(Shortcut::SleepOthers);
+                Ok(())
+            }
+        };
+        if let Err(e) = result {
+            warn!(error = %e, "UI command failed");
+        }
+        self.browser.pump_events(now);
+        self.refresh();
+    }
+
     fn update_title(&self) {
         let tabs: Vec<_> = self.browser.tabs().tabs().collect();
         let count = |s: TabState| tabs.iter().filter(|t| t.state == s).count();
@@ -268,7 +420,7 @@ impl Shell {
             warn!(?shortcut, error = %e, "shortcut failed");
         }
         self.browser.pump_events(now);
-        self.update_title();
+        self.refresh();
     }
 
     fn tick(&mut self) {
@@ -285,16 +437,19 @@ impl Shell {
                 self.scenario = None;
                 self.close_requested = true;
             }
-            self.update_title();
+            self.refresh();
             return;
         }
-        if self.ticks % PLAN_EVERY_TICKS == 0 {
+        if self.ticks % MEMORY_EVERY_TICKS == 1 {
             let (bytes, pressure) = sample_system();
             self.last_memory = bytes;
+            self.last_pressure = pressure;
+        }
+        if self.ticks % PLAN_EVERY_TICKS == 0 {
             let system = SystemInfo {
                 now,
-                pressure,
-                browser_bytes: bytes,
+                pressure: self.last_pressure,
+                browser_bytes: self.last_memory,
                 budget_bytes: None,
                 on_battery: false,
             };
@@ -302,7 +457,7 @@ impl Shell {
                 info!(?action, "lifecycle");
             }
         }
-        self.update_title();
+        self.refresh();
     }
 }
 
@@ -331,6 +486,24 @@ fn on_shortcut(shortcut: Shortcut) {
     });
 }
 
+/// UI → core message (UI thread). Queued, then handled as soon as `APP` is free.
+fn on_ui_message(body: &str) {
+    UI_INBOX.with(|q| q.borrow_mut().push_back(body.to_owned()));
+    drain_ui_inbox();
+}
+
+fn drain_ui_inbox() {
+    APP.with(|cell| {
+        let Ok(mut app) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(app) = app.as_mut() else { return };
+        while let Some(body) = UI_INBOX.with(|q| q.borrow_mut().pop_front()) {
+            app.handle_ui(&body);
+        }
+    });
+}
+
 fn schedule_tick() {
     let mut task = TickTask::new();
     post_delayed_task(ThreadId::UI, Some(&mut task), TICK_MS);
@@ -347,12 +520,15 @@ fn build_window(window: Window) {
         ..Default::default()
     }));
 
-    let shared = Shared::new(config.privacy, on_shortcut);
+    let shields = config.privacy.is_some();
+    let shared = Shared::new(config.privacy, on_shortcut, on_ui_message);
     let mut ui_client = rb_engine_cef::ui_client(shared.clone());
     let mut ui_delegate = UiViewDelegate::new();
     let Some(ui) = browser_view_create(
         Some(&mut ui_client),
-        Some(&CefString::from(data_url(SIDEBAR_HTML).as_str())),
+        Some(&CefString::from(
+            data_url(&SIDEBAR_HTML.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX)).as_str(),
+        )),
         Some(&BrowserSettings::default()),
         None,
         None,
@@ -389,6 +565,11 @@ fn build_window(window: Window) {
         started: Instant::now(),
         ticks: 0,
         last_memory: None,
+        last_pressure: Pressure::Normal,
+        system_memory: rb_metrics::system_memory_total().ok(),
+        shields,
+        ui_ready: false,
+        ui_sent: String::new(),
         scenario: None,
         scenario_out: config.scenario_out.clone(),
         close_requested: false,
@@ -414,7 +595,7 @@ fn build_window(window: Window) {
             }
         }
     }
-    app.update_title();
+    app.refresh();
     APP.with(|a| *a.borrow_mut() = Some(app));
 
     window.show();
@@ -564,6 +745,8 @@ wrap_task! {
             });
             if let Some(window) = close {
                 window.close();
+            } else {
+                drain_ui_inbox();
             }
             if alive {
                 schedule_tick();
