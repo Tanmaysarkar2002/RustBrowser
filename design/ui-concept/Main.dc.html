@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RustBrowser main window</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#3B5BDB}a:hover{color:#2B44A8}
+button{font:inherit;cursor:pointer}
+.tab:hover{background:rgba(255,255,255,.55)}
+</style>
+</helmet>
+<div style="min-height: 900px; box-sizing: border-box; padding: 8px; background: #E9E8E4; font-family: Inter, system-ui, sans-serif; color: #2A2A28; display: flex; flex-wrap: wrap; gap: 8px">
+
+  <nav aria-label="Tabs and workspaces" style="flex: 1 1 240px; max-width: 100%; box-sizing: border-box; padding: 10px 8px; display: flex; flex-direction: column; gap: 14px">
+    <div style="display: flex; align-items: center; gap: 4px">
+      <span aria-hidden="true" style="display: flex; gap: 7px; padding: 0 8px 0 6px">
+        <span style="width: 11px; height: 11px; border-radius: 50%; background: #CFCDC7"></span>
+        <span style="width: 11px; height: 11px; border-radius: 50%; background: #CFCDC7"></span>
+        <span style="width: 11px; height: 11px; border-radius: 50%; background: #CFCDC7"></span>
+      </span>
+      <span style="flex: 1"></span>
+      <button aria-label="Back" style="width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: #5F5E5A; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"></path></svg></button>
+      <button aria-label="Forward" style="width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: #A3A19B; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18l6-6-6-6"></path></svg></button>
+      <button aria-label="Reload" style="width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: #5F5E5A; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"></path><path d="M21 3v5h-5"></path></svg></button>
+    </div>
+
+    <label style="display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 10px; border-radius: 10px; background: rgba(255,255,255,.7); font-size: 13px">
+      <span style="position: absolute; left: -9999px">Address</span>
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#5F5E5A" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>
+      <input value="docs.example.dev/ownership" style="flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; color: #2A2A28; outline: none">
+      <button aria-label="Shields: 23 trackers and ads blocked on this site" style="display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 7px; border: 0; border-radius: 6px; background: #E6EBFB; color: #2B44A8; font-size: 12px; font-weight: 600">
+        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"></path></svg>23
+      </button>
+    </label>
+
+    <div role="tablist" aria-label="Workspaces" style="display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: rgba(0,0,0,.05)">
+      <button role="tab" aria-selected="false" style="flex: 1; height: 30px; border: 0; border-radius: 8px; background: transparent; color: #5F5E5A; font-size: 12.5px; font-weight: 500">Personal</button>
+      <button role="tab" aria-selected="true" style="flex: 1; height: 30px; border: 0; border-radius: 8px; background: #FFFFFF; color: #2A2A28; font-size: 12.5px; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08)">Research</button>
+      <button role="tab" aria-selected="false" style="flex: 1; height: 30px; border: 0; border-radius: 8px; background: transparent; color: #5F5E5A; font-size: 12.5px; font-weight: 500">Work</button>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px">
+      <sc-for list="{{pinned}}" as="p" hint-placeholder-count="4">
+        <a href="#" aria-label="{{p.name}}" style="height: 44px; border-radius: 10px; background: rgba(255,255,255,.6); display: flex; align-items: center; justify-content: center; text-decoration: none">
+          <span style="width: 22px; height: 22px; border-radius: 6px; background: {{p.bg}}; color: #1F1F1D; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{p.letter}}</span>
+        </a>
+      </sc-for>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 2px; flex: 1">
+      <sc-for list="{{groups}}" as="g" hint-placeholder-count="3">
+        <div style="display: flex; align-items: center; gap: 8px; padding: 10px 8px 4px; font-size: 11.5px; font-weight: 600; color: #5F5E5A; letter-spacing: .02em">
+          <span style="width: 8px; height: 8px; border-radius: 3px; background: {{g.color}}"></span>{{g.name}}
+        </div>
+        <sc-for list="{{g.tabs}}" as="t" hint-placeholder-count="3">
+          <a href="#" class="tab" style="display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 8px; border-radius: 9px; text-decoration: none; font-size: 13px; background: {{t.bg}}; box-shadow: {{t.shadow}}; color: {{t.color}}">
+            <span style="flex: none; width: 18px; height: 18px; border-radius: 5px; background: {{t.fav}}; color: #1F1F1D; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{t.letter}}</span>
+            <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{t.title}}</span>
+            <sc-if value="{{t.frozen}}" hint-placeholder-val="{{ false }}">
+              <svg role="img" aria-label="Frozen: resumes instantly" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#2F6FB0" stroke-width="2" stroke-linecap="round"><path d="M12 2v20M4.9 6.5l14.2 11M19.1 6.5L4.9 17.5M9 4l3 2 3-2M9 20l3-2 3 2"></path></svg>
+            </sc-if>
+            <sc-if value="{{t.sleeping}}" hint-placeholder-val="{{ false }}">
+              <svg role="img" aria-label="Sleeping: memory released, state saved" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#5F5E5A" stroke-width="2" stroke-linecap="round"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"></path></svg>
+            </sc-if>
+            <sc-if value="{{t.audio}}" hint-placeholder-val="{{ false }}">
+              <svg role="img" aria-label="Playing audio: kept awake" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{accent}}" stroke-width="2" stroke-linecap="round"><path d="M11 5L6 9H3v6h3l5 4z"></path><path d="M16 9a4 4 0 0 1 0 6"></path></svg>
+            </sc-if>
+          </a>
+        </sc-for>
+      </sc-for>
+      <button style="display: flex; align-items: center; gap: 9px; height: 34px; margin-top: 4px; padding: 0 8px; border: 0; border-radius: 9px; background: transparent; color: #5F5E5A; font-size: 13px; text-align: left">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>New tab
+      </button>
+    </div>
+
+    <a href="#" style="display: block; padding: 12px; border-radius: 12px; background: rgba(255,255,255,.65); text-decoration: none; color: #2A2A28">
+      <span style="display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: #5F5E5A; font-weight: 500"><span>Memory</span><span style="font-size: 15px; font-weight: 700; color: #2A2A28">1.3 GB</span></span>
+      <span aria-hidden="true" style="display: flex; height: 6px; margin: 9px 0 8px; border-radius: 3px; overflow: hidden; background: #DAD8D2">
+        <span style="width: 34%; background: {{accent}}"></span><span style="width: 14%; background: #8FB4DC"></span>
+      </span>
+      <span style="display: block; font-size: 12px; color: #5F5E5A; line-height: 1.45">3 live · 6 frozen · 38 sleeping<br>5.8 GB released to your system</span>
+    </a>
+  </nav>
+
+  <main style="flex: 999 1 560px; min-width: 0; min-height: 884px; border-radius: 12px; background: #FFFFFF; box-shadow: 0 1px 3px rgba(0,0,0,.06), 0 8px 24px rgba(0,0,0,.05); overflow: hidden; display: flex; flex-direction: column">
+    <header style="display: flex; align-items: center; gap: 24px; height: 56px; padding: 0 40px; border-bottom: 1px solid #EEEDEA; font-size: 13.5px; color: #5F5E5A">
+      <span style="font-weight: 700; color: #1F1F1D">example.dev</span><span>Guide</span><span style="color: #1F1F1D; font-weight: 500">Reference</span><span>Blog</span>
+    </header>
+    <div style="display: flex; flex-wrap: wrap; gap: 48px; padding: 48px 56px; flex: 1">
+      <article style="flex: 999 1 420px; min-width: 0; max-width: 720px">
+        <p style="margin: 0 0 10px; font-size: 13px; font-weight: 600; color: #3B5BDB">Chapter 4</p>
+        <h1 style="margin: 0 0 18px; font-size: 40px; line-height: 1.1; letter-spacing: -.02em; color: #1F1F1D">Ownership and borrowing</h1>
+        <p style="margin: 0 0 16px; font-size: 17px; line-height: 1.65; color: #3D3C39">Every value has a single owner. When the owner goes out of scope, the value is dropped and its memory is returned. There's no garbage collector and no manual free.</p>
+        <p style="margin: 0 0 24px; font-size: 17px; line-height: 1.65; color: #3D3C39">Borrowing lets other code use a value without taking ownership. At any time you can have either one mutable reference or any number of shared references.</p>
+        <pre style="margin: 0 0 24px; padding: 20px 22px; border-radius: 10px; background: #F6F5F2; font-family: 'JetBrains Mono', monospace; font-size: 14px; line-height: 1.7; color: #2A2A28; overflow-x: auto">fn main() {
+    let s = String::from("hello");
+    let len = length(&amp;s);   // borrow
+    println!("{s} is {len} bytes");
+}   // s dropped here</pre>
+        <p style="margin: 0; font-size: 17px; line-height: 1.65; color: #3D3C39">The compiler checks these rules before your program runs, so whole classes of memory bugs never reach users.</p>
+      </article>
+      <aside aria-label="On this page" style="flex: 1 1 180px; font-size: 13px; line-height: 2; color: #5F5E5A">
+        <p style="margin: 0 0 4px; font-weight: 600; color: #1F1F1D">On this page</p>
+        <p style="margin: 0; color: #3B5BDB">Ownership rules</p><p style="margin: 0">References</p><p style="margin: 0">Mutable borrows</p><p style="margin: 0">Slices</p>
+      </aside>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#3B5BDB","options":["#3B5BDB","#0F766E","#B4531F","#6D3FC0"]},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#3B5BDB';
+    const tab = (letter, fav, title, state) => ({
+      letter, fav, title,
+      frozen: state === 'frozen', sleeping: state === 'sleeping', audio: state === 'audio',
+      bg: state === 'active' ? '#FFFFFF' : 'transparent',
+      shadow: state === 'active' ? '0 1px 2px rgba(0,0,0,.08)' : 'none',
+      color: state === 'sleeping' ? '#5F5E5A' : '#2A2A28'
+    });
+    return {
+      accent,
+      pinned: [
+        { name: 'Mail', letter: 'M', bg: '#F6D9C8' },
+        { name: 'Calendar', letter: 'C', bg: '#D4E6D0' },
+        { name: 'Code repository', letter: 'R', bg: '#DCDAF5' },
+        { name: 'Notes', letter: 'N', bg: '#F3E7B8' }
+      ],
+      groups: [
+        { name: 'Engine spike', color: accent, tabs: [
+          tab('E', '#DCDAF5', 'Ownership and borrowing', 'active'),
+          tab('D', '#D4E6D0', 'tokio::sync — docs', 'frozen'),
+          tab('N', '#F3E7B8', 'CEF embedding notes', 'frozen'),
+          tab('S', '#F6D9C8', 'Servo release notes', 'sleeping')
+        ]},
+        { name: 'Reading', color: '#C98A2B', tabs: [
+          tab('P', '#F6D9C8', 'Page lifecycle explained', 'sleeping'),
+          tab('B', '#DCDAF5', 'Benchmarking browsers fairly', 'sleeping'),
+          tab('F', '#D4E6D0', 'Focus playlist', 'audio')
+        ]},
+        { name: 'Loose tabs', color: '#A3A19B', tabs: [
+          tab('W', '#F3E7B8', 'Weather — this week', 'frozen'),
+          tab('T', '#DCDAF5', 'Train tickets', 'sleeping')
+        ]}
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

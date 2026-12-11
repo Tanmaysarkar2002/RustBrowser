@@ -14,7 +14,7 @@ The brief asks for Rust to be meaningful, not a thin wrapper, and for no unneces
 - `unsafe` lives only in `rb-engine-cef` (plus an OS-metrics module if raw syscalls need it), with a `// SAFETY:` comment on every block.
 - CEF thread affinity is encoded in types (`!Send` handles, explicit thread posting).
 - Policy code is pure (`snapshot → actions`) and engine-agnostic.
-- The IO-thread request decision is lock-free (`arc-swap` snapshots) with a µs-level benchmark gate.
+- The IO-thread request decision never waits on list updates (`arc-swap` snapshots) and has a µs-level benchmark gate. Measured at ≈2.6 µs per request with EasyList + EasyPrivacy (spike S3). `adblock` takes one uncontended internal mutex per check.
 - Messages from renderers are untrusted input.
 
 ## Consequences

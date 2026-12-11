@@ -349,7 +349,7 @@ Don't decide by preference: **run spike S4** (§11) building the same tab strip,
 
 - **CEF owns its threads** (UI, IO, file, renderer-side main). CEF objects are thread-affine. The adapter wraps them in `!Send` handles and only touches them through `post_to(CefThread::Ui, ...)` — the type system enforces the thread rules.
 - **The Rust core runs on a tokio runtime** (I/O, timers, persistence, filter updates) plus a small set of dedicated threads. Core ↔ adapter communication uses bounded channels (back-pressure, no unbounded queues in a long-running process).
-- **Hot path:** `OnBeforeResourceLoad` runs on CEF's IO thread for *every* request. It reads an `ArcSwap` snapshot of the privacy/policy engine: no locks, no allocation on the decision path where we can avoid it, and a p99 budget of a few µs (benchmarked with `criterion`).
+- **Hot path:** `OnBeforeResourceLoad` runs on CEF's IO thread for *every* request. It reads an `ArcSwap` snapshot of the privacy/policy engine, so it never waits on a list update, with a budget of a few µs (benchmarked with `criterion`). *Update (S3):* ≈2.6 µs mean per request with EasyList + EasyPrivacy. `adblock` takes one uncontended internal mutex per check, so the path is wait-free in practice but not strictly lock-free.
 - **Policy is pure:** the lifecycle planner takes an immutable snapshot and returns actions. It never calls the engine directly. That makes it deterministic, property-testable (`proptest`), and able to replay recorded sessions for tuning.
 
 ### 8.4 IPC boundaries

@@ -1,0 +1,22 @@
+[package]
+name = "rb-engine-cef"
+description = "CEF (Chromium Embedded Framework) implementation of the rb-engine interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Type-check against the CEF bindings without downloading the CEF binaries
+# (docs.rs mode). Builds made this way cannot link or run.
+dox = ["cef/dox"]
+
+[dependencies]
+rb-core.workspace = true
+rb-engine.workspace = true
+rb-privacy.workspace = true
+cef.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

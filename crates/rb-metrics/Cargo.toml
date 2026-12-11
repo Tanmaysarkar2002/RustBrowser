@@ -1,0 +1,13 @@
+[package]
+name = "rb-metrics"
+description = "Process memory sampling and OS memory-pressure signals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rb-core.workspace = true
+
+[lints]
+workspace = true

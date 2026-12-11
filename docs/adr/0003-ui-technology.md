@@ -18,4 +18,5 @@ Build the same tab strip, sidebar and omnibox in options 1 and 2, then compare: 
 
 ## Consequences (either way)
 - All state and logic stay in the Rust core; the UI is a pure view over a versioned schema, which keeps a later switch affordable.
-- Overlays over page content (command palette, popovers) must be designed as separate surfaces.
+- Overlays over page content (command palette, popovers): CEF Views has overlay views (`Window::add_overlay_view`), so a command bar can sit above windowed page content without off-screen rendering. [verify in S1/S4]
+- The design target is the UI concept in `design/ui-concept/`.

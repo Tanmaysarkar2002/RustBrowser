@@ -1,0 +1,29 @@
+[package]
+name = "rustbrowser"
+description = "Spike S1: the browser shell on CEF"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Type-check without the CEF binaries (cannot link or run).
+dox = ["rb-engine-cef/dox"]
+
+[dependencies]
+rb-core.workspace = true
+rb-lifecycle.workspace = true
+rb-engine.workspace = true
+rb-browser.workspace = true
+rb-privacy.workspace = true
+rb-metrics.workspace = true
+rb-engine-cef.workspace = true
+cef.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[package.metadata.cef.bundle]
+helper_name = "rustbrowser_helper"
+
+[lints]
+workspace = true

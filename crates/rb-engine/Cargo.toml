@@ -1,0 +1,14 @@
+[package]
+name = "rb-engine"
+description = "Engine-neutral interface between the browser core and a rendering engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rb-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

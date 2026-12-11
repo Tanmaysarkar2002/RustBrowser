@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RustBrowser</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; padding: 18px 16px; background: #E9E8E4; color: #2A2A28;
+         font: 13px/1.5 Inter, system-ui, sans-serif; }
+  h1 { margin: 0 0 4px; font-size: 15px; }
+  p { margin: 0 0 16px; color: #5F5E5A; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; margin: 0; }
+  dt { font-weight: 600; white-space: nowrap; }
+  dd { margin: 0; color: #3D3C39; }
+  kbd { font: 12px ui-monospace, monospace; padding: 1px 5px; border-radius: 4px; background: #fff; }
+</style>
+</head>
+<body>
+  <h1>RustBrowser</h1>
+  <p>Spike S1. The tab list arrives with the UI bridge; the window title shows live tab and memory state.</p>
+  <dl>
+    <dt><kbd>Ctrl T</kbd></dt><dd>New tab</dd>
+    <dt><kbd>Ctrl W</kbd></dt><dd>Close tab</dd>
+    <dt><kbd>Ctrl Tab</kbd></dt><dd>Next tab</dd>
+    <dt><kbd>Ctrl ⇧ Tab</kbd></dt><dd>Previous tab</dd>
+    <dt><kbd>Ctrl R</kbd></dt><dd>Reload</dd>
+    <dt><kbd>Ctrl ⇧ S</kbd></dt><dd>Sleep other tabs</dd>
+  </dl>
+</body>
+</html>

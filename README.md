@@ -1,22 +1,56 @@
 # RustBrowser
 
-A memory-efficient, privacy-first, developer-friendly desktop browser. It uses Chromium's engine through CEF, and a **Rust core** owns the browser layer: the tab lifecycle and memory policy, privacy filtering, sessions and profiles, process supervision, and DevTools integration.
+A memory-efficient, privacy-first, developer-friendly desktop browser. It uses Chromium's engine through CEF, and a **Rust core** owns the browser layer: the tab lifecycle and memory policy, privacy filtering, sessions, process supervision, and DevTools integration.
 
-> **Status: Phase 1 — feasibility.** No code yet, by design. Feasibility spikes come next.
+> **Status: Phase 1 spikes.** The Rust core builds and is tested. The CEF shell (spike S1) is written and type-checked on Linux/macOS/Windows but has not been run yet. See [S1](docs/spikes/S1-cef-shell.md).
+
+## UI concept
+
+An original design in the spirit of Dia's calm, sidebar-first browsing, built around our own features (tab sleep states, memory meter, shields): [interactive canvas](https://claude.ai/artifact/Efs3ybqNJgMjTFQFCiuWRW) · sources in [`design/ui-concept/`](design/ui-concept/README.md).
+
+## Workspace
+
+| Crate | What it does | Needs CEF? |
+|---|---|---|
+| `rb-core` | IDs, `Millis` (testable time), `TabState`, `Pressure` | no |
+| `rb-lifecycle` | Tab state machine + pure freeze/discard **planner** with property-tested safety rules | no |
+| `rb-tabs` | Tabs, groups, workspaces | no |
+| `rb-engine` | Engine-neutral `Engine` trait (commands in, events out) + a mock engine | no |
+| `rb-browser` | Coordinator: tab model + planner + engine, crash recovery | no |
+| `rb-privacy` | Ad/tracker blocking on Brave's `adblock` engine, hot-swappable lists, per-site shields | no |
+| `rb-metrics` | Process-tree PSS and Linux PSI memory pressure | no |
+| `rb-sim` | Lifecycle simulator: compares policies over a scripted 50-tab session | no |
+| `rb-engine-cef` | `Engine` on CEF 158; network blocking hook; CDP freeze | **yes** |
+| `apps/rustbrowser` | Spike S1 shell (Linux for now) | **yes** |
+
+## Build and test
+
+Plain `cargo` commands skip the CEF crates, so they work without Chromium binaries:
+
+```sh
+cargo test                                   # core crates
+cargo run -p rb-sim --release                # policy simulator (synthetic memory model)
+./scripts/fetch-filter-lists.sh              # EasyList + EasyPrivacy into ./filter-lists
+RB_FILTER_LISTS=filter-lists/easylist.txt:filter-lists/easyprivacy.txt cargo bench -p rb-privacy
+```
+
+Type-check the CEF crates without downloading CEF:
+
+```sh
+cargo clippy --workspace --all-targets --features rb-engine-cef/dox,rustbrowser/dox
+```
+
+Run the shell (Linux, CEF downloaded by the build or via `CEF_PATH`):
+
+```sh
+cargo run -p rustbrowser -- --urls=https://example.com,https://en.wikipedia.org \
+  --filter-lists=filter-lists/easylist.txt:filter-lists/easyprivacy.txt
+```
 
 ## Documents
-- [Phase 1 feasibility study](docs/01-feasibility-study.md) — engine comparison, Rust integration, UI options, proposed architecture, risks, benchmark method, roadmap.
-- [Architecture Decision Records](docs/adr/README.md)
 
-## Recommendation summary
-| Area | Choice |
-|---|---|
-| Engine | Chromium/Blink via CEF (`cef` crate), staged: prebuilt → patched CEF → fork only if required |
-| Core | Rust workspace (tokio, `adblock`, `rusqlite`, `arc-swap`, `reqwest`/`rustls`), with `unsafe` confined to the engine adapter |
-| Memory | Freeze-first tiered lifecycle with guarded, snapshot-backed discard |
-| Privacy | Native network and cosmetic blocking through the CEF request hook + adblock-rust |
-| DevTools | Chromium DevTools front end over an in-process CDP bridge, plus custom lifecycle and privacy panels |
-| UI | CEF web UI vs Slint, decided by a measured spike |
-| Future | Servo as a second backend behind the `Engine` trait |
+- [Phase 1 feasibility study](docs/01-feasibility-study.md)
+- [Architecture Decision Records](docs/adr/README.md)
+- Spikes: [S1 CEF shell](docs/spikes/S1-cef-shell.md) · [S3 privacy hook](docs/spikes/S3-privacy-hook.md)
 
 Reference browsers (Dia, Firefox, Brave, Chrome) are behavioural references only. No code, names or branding are copied.

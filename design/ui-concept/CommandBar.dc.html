@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Command bar, dark theme</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#9DB2FF}a:hover{color:#C3D0FF}
+button{font:inherit;cursor:pointer}
+.res:hover{background:#34343A}
+input::placeholder{color:#8E8C87}
+</style>
+</helmet>
+<div style="position: relative; min-height: 900px; box-sizing: border-box; padding: 8px; background: #18181A; font-family: Inter, system-ui, sans-serif; color: #E7E6E3; display: flex; flex-wrap: wrap; gap: 8px; overflow: hidden">
+
+  <div aria-hidden="true" style="flex: 1 1 240px; box-sizing: border-box; padding: 18px 10px; display: flex; flex-direction: column; gap: 10px">
+    <span style="height: 38px; border-radius: 10px; background: #26262A"></span>
+    <span style="height: 34px; border-radius: 10px; background: #222226"></span>
+    <span style="height: 10px"></span>
+    <span style="height: 30px; border-radius: 8px; background: #2C2C31"></span>
+    <span style="height: 30px; width: 80%; border-radius: 8px; background: #222226"></span>
+    <span style="height: 30px; width: 70%; border-radius: 8px; background: #222226"></span>
+    <span style="height: 30px; width: 85%; border-radius: 8px; background: #222226"></span>
+    <span style="height: 30px; width: 60%; border-radius: 8px; background: #222226"></span>
+  </div>
+  <div aria-hidden="true" style="flex: 999 1 560px; min-height: 884px; border-radius: 12px; background: #222225"></div>
+  <div aria-hidden="true" style="position: absolute; inset: 0; background: rgba(10,10,12,.55)"></div>
+
+  <div role="dialog" aria-label="Command bar" style="position: absolute; top: 140px; left: 50%; transform: translateX(-50%); width: min(660px, calc(100% - 32px)); border-radius: 16px; background: #2A2A2E; border: 1px solid #3A3A40; box-shadow: 0 24px 64px rgba(0,0,0,.5); overflow: hidden">
+    <label style="display: flex; align-items: center; gap: 12px; height: 60px; padding: 0 20px; border-bottom: 1px solid #3A3A40">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#A09E99" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+      <span style="position: absolute; left: -9999px">Search tabs, history or commands</span>
+      <input value="{{query}}" onChange="{{onQuery}}" placeholder="Search tabs, history, or type a command" style="flex: 1; min-width: 0; border: 0; background: transparent; color: #F2F1EE; font: inherit; font-size: 17px; outline: none">
+      <span style="font-size: 12px; color: #A09E99; border: 1px solid #45454B; border-radius: 6px; padding: 2px 7px">esc</span>
+    </label>
+
+    <div style="padding: 8px; max-height: 470px; overflow-y: auto">
+      <sc-for list="{{sections}}" as="s" hint-placeholder-count="3">
+        <p style="margin: 0; padding: 10px 12px 6px; font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: #A09E99">{{s.name}}</p>
+        <sc-for list="{{s.items}}" as="it" hint-placeholder-count="3">
+          <button class="res" onClick="{{it.pick}}" style="width: 100%; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 12px; border: 0; border-radius: 10px; text-align: left; color: #E7E6E3; background: {{it.bg}}">
+            <span style="flex: none; width: 26px; height: 26px; border-radius: 7px; background: {{it.chip}}; color: #18181A; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{it.letter}}</span>
+            <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+              <span style="font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{it.title}}</span>
+              <span style="font-size: 12px; color: #A09E99">{{it.sub}}</span>
+            </span>
+            <sc-if value="{{it.kbd}}" hint-placeholder-val="{{ false }}">
+              <span style="flex: none; font-size: 12px; color: #C9C7C2; border: 1px solid #45454B; border-radius: 6px; padding: 2px 7px">{{it.kbd}}</span>
+            </sc-if>
+          </button>
+        </sc-for>
+      </sc-for>
+      <sc-if value="{{empty}}" hint-placeholder-val="{{ false }}">
+        <p style="margin: 0; padding: 28px 12px; text-align: center; font-size: 14px; color: #A09E99">No matches. Press enter to search the web.</p>
+      </sc-if>
+    </div>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 18px; padding: 12px 20px; border-top: 1px solid #3A3A40; font-size: 12px; color: #A09E99">
+      <span>↑ ↓ to move</span><span>enter to open</span><span>tab to search in a site</span>
+      <span style="flex: 1"></span>
+      <span>Selected: <span style="color: #E7E6E3">{{selectedTitle}}</span></span>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { query: 'own', selected: 'tab-own' };
+  }
+  renderVals() {
+    const q = (this.state.query || '').toLowerCase();
+    const all = [
+      { section: 'Open tabs', id: 'tab-own', letter: 'E', chip: '#B9B6F0', title: 'Ownership and borrowing', sub: 'Research · live', kbd: '' },
+      { section: 'Open tabs', id: 'tab-tokio', letter: 'D', chip: '#A9D3A2', title: 'tokio::sync — docs', sub: 'Research · frozen, resumes instantly', kbd: '' },
+      { section: 'Open tabs', id: 'tab-servo', letter: 'S', chip: '#F0B998', title: 'Servo release notes', sub: 'Research · sleeping, state saved', kbd: '' },
+      { section: 'History', id: 'h-own2', letter: 'R', chip: '#B9B6F0', title: 'Understanding ownership — guide', sub: 'Visited yesterday', kbd: '' },
+      { section: 'History', id: 'h-life', letter: 'P', chip: '#F0B998', title: 'Page lifecycle explained', sub: 'Visited 3 days ago', kbd: '' },
+      { section: 'Commands', id: 'c-sleep', letter: 'Z', chip: '#9DC3E8', title: 'Sleep other tabs in this workspace', sub: 'Frees memory, keeps form data', kbd: '⌘ ⇧ S' },
+      { section: 'Commands', id: 'c-dev', letter: '{', chip: '#E8D58F', title: 'Open developer tools', sub: 'Docked to the right', kbd: '⌥ ⌘ I' },
+      { section: 'Commands', id: 'c-shield', letter: 'S', chip: '#9DC3E8', title: 'Shields for this site', sub: '23 blocked on docs.example.dev', kbd: '' },
+      { section: 'Commands', id: 'c-own', letter: 'W', chip: '#A9D3A2', title: 'Move tab to workspace: own projects', sub: 'Workspace', kbd: '' }
+    ];
+    const match = all.filter((it) => !q || it.title.toLowerCase().includes(q) || it.sub.toLowerCase().includes(q));
+    const names = ['Open tabs', 'History', 'Commands'];
+    const sections = names
+      .map((name) => ({
+        name,
+        items: match.filter((it) => it.section === name).map((it) => ({
+          ...it,
+          bg: it.id === this.state.selected ? '#3A3A42' : 'transparent',
+          pick: () => this.setState({ selected: it.id })
+        }))
+      }))
+      .filter((s) => s.items.length > 0);
+    const sel = all.find((it) => it.id === this.state.selected);
+    return {
+      query: this.state.query,
+      onQuery: (e) => this.setState({ query: e.target.value }),
+      sections,
+      empty: sections.length === 0,
+      selectedTitle: sel ? sel.title : 'none'
+    };
+  }
+}
+</script>
+</body>
+</html>

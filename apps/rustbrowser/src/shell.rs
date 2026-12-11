@@ -1,0 +1,485 @@
+//! The CEF-backed shell (Linux). See `main.rs` for usage.
+
+use cef::*;
+use rb_browser::Browser;
+use rb_core::{Millis, Pressure, TabState, WorkspaceId};
+use rb_engine::{Command, Engine};
+use rb_engine_cef::{CefEngine, ContentStyle, Shared, Shortcut};
+use rb_lifecycle::{Policy, SystemInfo};
+use rb_privacy::PrivacyEngine;
+use std::cell::RefCell;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
+use tracing::{error, info, warn};
+
+const UI_WIDTH: i32 = 260;
+const TICK_MS: i64 = 1_000;
+/// Run the lifecycle planner (and sample memory) every N ticks.
+const PLAN_EVERY_TICKS: u32 = 30;
+const SIDEBAR_HTML: &str = include_str!("ui/sidebar.html");
+
+struct Config {
+    urls: Vec<String>,
+    home: String,
+    style: ContentStyle,
+    privacy: Option<Arc<PrivacyEngine>>,
+}
+
+/// Everything the shell owns. Lives on CEF's UI thread only.
+struct Shell {
+    browser: Browser<CefEngine>,
+    ui: BrowserView,
+    window: Window,
+    workspace: WorkspaceId,
+    home: String,
+    started: Instant,
+    ticks: u32,
+    last_memory: Option<u64>,
+}
+
+thread_local! {
+    // Set on the main thread before `initialize`, which is also CEF's UI thread on Linux.
+    static CONFIG: RefCell<Option<Config>> = const { RefCell::new(None) };
+    static APP: RefCell<Option<Shell>> = const { RefCell::new(None) };
+}
+
+pub fn run() -> ExitCode {
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+    let args = args::Args::new();
+    let Some(cmd_line) = args.as_cmd_line() else {
+        eprintln!("rustbrowser: could not parse the command line");
+        return ExitCode::FAILURE;
+    };
+
+    // The same binary runs CEF's renderer, GPU and utility subprocesses.
+    let is_browser_process = cmd_line.has_switch(Some(&CefString::from("type"))) == 0;
+    let code = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
+    if !is_browser_process {
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
+    let config = read_config(&cmd_line);
+    CONFIG.with(|c| *c.borrow_mut() = Some(config));
+
+    let settings = Settings {
+        // Never run without the Chromium sandbox (study §8.8).
+        no_sandbox: 0,
+        root_cache_path: CefString::from(profile_dir().as_str()),
+        ..Default::default()
+    };
+    let mut app = RbApp::new();
+    if initialize(
+        Some(args.as_main_args()),
+        Some(&settings),
+        Some(&mut app),
+        std::ptr::null_mut(),
+    ) != 1
+    {
+        error!("CEF failed to initialize");
+        return ExitCode::FAILURE;
+    }
+    run_message_loop();
+    shutdown();
+    ExitCode::SUCCESS
+}
+
+fn switch(cmd_line: &CommandLine, name: &str) -> String {
+    CefString::from(&cmd_line.switch_value(Some(&CefString::from(name)))).to_string()
+}
+
+fn read_config(cmd_line: &CommandLine) -> Config {
+    let home = "https://example.com/".to_owned();
+    let mut urls: Vec<String> = switch(cmd_line, "urls")
+        .split(',')
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(String::from)
+        .collect();
+    if urls.is_empty() {
+        urls.push(home.clone());
+    }
+    let style = match switch(cmd_line, "content-style").as_str() {
+        "chrome" => ContentStyle::Chrome,
+        _ => ContentStyle::Alloy,
+    };
+    let privacy = load_filter_lists(&switch(cmd_line, "filter-lists"));
+    Config {
+        urls,
+        home,
+        style,
+        privacy,
+    }
+}
+
+/// `--filter-lists=easylist.txt:easyprivacy.txt` (see scripts/fetch-filter-lists.sh).
+fn load_filter_lists(paths: &str) -> Option<Arc<PrivacyEngine>> {
+    if paths.is_empty() {
+        warn!("shields off: no --filter-lists given");
+        return None;
+    }
+    let mut texts = Vec::new();
+    for path in paths.split(':') {
+        match std::fs::read_to_string(path) {
+            Ok(t) => texts.push(t),
+            Err(e) => warn!(path, error = %e, "could not read filter list"),
+        }
+    }
+    let started = Instant::now();
+    let engine = PrivacyEngine::from_lists(texts.iter().map(String::as_str));
+    info!(lists = texts.len(), elapsed = ?started.elapsed(), "shields on");
+    Some(Arc::new(engine))
+}
+
+fn profile_dir() -> String {
+    let base = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| {
+        format!(
+            "{}/.local/share",
+            std::env::var("HOME").unwrap_or_else(|_| ".".into())
+        )
+    });
+    format!("{base}/rustbrowser-spike")
+}
+
+/// `data:` URL for the static sidebar: percent-encode everything but unreserved characters.
+fn data_url(html: &str) -> String {
+    let mut out = String::from("data:text/html;charset=utf-8,");
+    for b in html.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+impl Shell {
+    fn now(&self) -> Millis {
+        Millis(u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX))
+    }
+
+    fn active(&self) -> Option<rb_core::TabId> {
+        self.browser.tabs().workspace(self.workspace).ok()?.active
+    }
+
+    fn update_title(&self) {
+        let tabs: Vec<_> = self.browser.tabs().tabs().collect();
+        let count = |s: TabState| tabs.iter().filter(|t| t.state == s).count();
+        let live = count(TabState::Active) + count(TabState::Hidden);
+        let asleep = count(TabState::Discarded) + count(TabState::Unloaded);
+        let title = self
+            .active()
+            .and_then(|id| self.browser.tabs().tab(id).ok())
+            .map_or("", |t| t.title.as_str());
+        let memory = self.last_memory.map_or_else(
+            || "measuring…".to_owned(),
+            |b| format!("{:.2} GB", b as f64 / (1u64 << 30) as f64),
+        );
+        let text = format!(
+            "{title} — {} tabs: {live} live, {} frozen, {asleep} asleep · {memory}",
+            tabs.len(),
+            count(TabState::Frozen)
+        );
+        self.window.set_title(Some(&CefString::from(text.as_str())));
+    }
+
+    fn cycle(&mut self, step: isize) {
+        let Ok(order) = self
+            .browser
+            .tabs()
+            .tabs_in(self.workspace)
+            .map(|it| it.map(|t| t.id).collect::<Vec<_>>())
+        else {
+            return;
+        };
+        if order.is_empty() {
+            return;
+        }
+        let current = self
+            .active()
+            .and_then(|a| order.iter().position(|t| *t == a))
+            .unwrap_or(0);
+        let next = order[(current as isize + step).rem_euclid(order.len() as isize) as usize];
+        let now = self.now();
+        if let Err(e) = self.browser.activate(next, now) {
+            warn!(error = %e, "switch tab failed");
+        }
+    }
+
+    fn handle(&mut self, shortcut: Shortcut) {
+        let now = self.now();
+        let result = match shortcut {
+            Shortcut::NewTab => self
+                .browser
+                .open(self.workspace, &self.home.clone(), now)
+                .and_then(|id| self.browser.activate(id, now)),
+            Shortcut::CloseTab => match self.active() {
+                Some(id) => self.browser.close(id, now).map(|_| ()),
+                None => Ok(()),
+            },
+            Shortcut::NextTab => {
+                self.cycle(1);
+                Ok(())
+            }
+            Shortcut::PreviousTab => {
+                self.cycle(-1);
+                Ok(())
+            }
+            Shortcut::Reload => match self.active() {
+                Some(tab) => self
+                    .browser
+                    .engine_mut()
+                    .execute(Command::Reload { tab })
+                    .map_err(Into::into),
+                None => Ok(()),
+            },
+            Shortcut::SleepOthers => {
+                let n = self.browser.sleep_hidden_tabs(now);
+                info!(frozen = n, "slept hidden tabs");
+                Ok(())
+            }
+        };
+        if let Err(e) = result {
+            warn!(?shortcut, error = %e, "shortcut failed");
+        }
+        self.browser.pump_events(now);
+        self.update_title();
+    }
+
+    fn tick(&mut self) {
+        let now = self.now();
+        self.browser.pump_events(now);
+        self.ticks += 1;
+        if self.ticks % PLAN_EVERY_TICKS == 0 {
+            let (bytes, pressure) = sample_system();
+            self.last_memory = bytes;
+            let system = SystemInfo {
+                now,
+                pressure,
+                browser_bytes: bytes,
+                budget_bytes: None,
+                on_battery: false,
+            };
+            for action in self.browser.tick(&system) {
+                info!(?action, "lifecycle");
+            }
+        }
+        self.update_title();
+    }
+}
+
+/// Total PSS of our process tree (browser + CEF subprocesses) and OS pressure.
+fn sample_system() -> (Option<u64>, Pressure) {
+    let bytes = match rb_metrics::sample_tree(std::process::id()) {
+        Ok(procs) => Some(procs.iter().map(|p| p.pss).sum()),
+        Err(e) => {
+            warn!(error = %e, "memory sampling failed");
+            None
+        }
+    };
+    let pressure =
+        rb_metrics::sample_pressure(rb_metrics::PsiThresholds::default()).unwrap_or_default();
+    (bytes, pressure)
+}
+
+fn on_shortcut(shortcut: Shortcut) {
+    APP.with(|cell| {
+        // Skip rather than panic if a shortcut arrives while the app is busy.
+        if let Ok(mut app) = cell.try_borrow_mut() {
+            if let Some(app) = app.as_mut() {
+                app.handle(shortcut);
+            }
+        }
+    });
+}
+
+fn schedule_tick() {
+    let mut task = TickTask::new();
+    post_delayed_task(ThreadId::UI, Some(&mut task), TICK_MS);
+}
+
+fn build_window(window: Window) {
+    let Some(config) = CONFIG.with(|c| c.borrow_mut().take()) else {
+        return;
+    };
+
+    let layout = window.set_to_box_layout(Some(&BoxLayoutSettings {
+        horizontal: 1,
+        ..Default::default()
+    }));
+
+    let mut ui_delegate = UiViewDelegate::new();
+    let Some(ui) = browser_view_create(
+        None,
+        Some(&CefString::from(data_url(SIDEBAR_HTML).as_str())),
+        Some(&BrowserSettings::default()),
+        None,
+        None,
+        Some(&mut ui_delegate),
+    ) else {
+        error!("could not create the UI view");
+        return;
+    };
+    let mut ui_view = View::from(&ui);
+    window.add_child_view(Some(&mut ui_view));
+
+    let Some(content) = panel_create(None) else {
+        error!("could not create the content panel");
+        return;
+    };
+    content.set_to_fill_layout();
+    let mut content_view = View::from(&content);
+    window.add_child_view(Some(&mut content_view));
+
+    if let Some(layout) = layout {
+        layout.set_flex_for_view(Some(&mut ui_view), 0);
+        layout.set_flex_for_view(Some(&mut content_view), 1);
+    }
+
+    let shared = Shared::new(config.privacy, on_shortcut);
+    let engine = CefEngine::new(content, shared, config.style);
+    let mut browser = Browser::new(engine, Policy::default());
+    let workspace = browser.add_workspace("Main");
+    let mut app = Shell {
+        browser,
+        ui,
+        window: window.clone(),
+        workspace,
+        home: config.home,
+        started: Instant::now(),
+        ticks: 0,
+        last_memory: None,
+    };
+
+    // Every URL becomes a tab, but only the first loads: the rest stay Unloaded until visited.
+    let now = app.now();
+    let ids: Vec<_> = config
+        .urls
+        .iter()
+        .filter_map(|u| app.browser.open(workspace, u, now).ok())
+        .collect();
+    if let Some(first) = ids.first() {
+        if let Err(e) = app.browser.activate(*first, now) {
+            error!(error = %e, "could not load the first tab");
+        }
+    }
+    app.update_title();
+    APP.with(|a| *a.borrow_mut() = Some(app));
+
+    window.show();
+    schedule_tick();
+}
+
+wrap_app! {
+    struct RbApp;
+
+    impl App {
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(RbBrowserProcess::new())
+        }
+    }
+}
+
+wrap_browser_process_handler! {
+    struct RbBrowserProcess;
+
+    impl BrowserProcessHandler {
+        fn on_context_initialized(&self) {
+            let mut delegate = MainWindow::new();
+            window_create_top_level(Some(&mut delegate));
+        }
+    }
+}
+
+wrap_window_delegate! {
+    struct MainWindow {}
+
+    impl ViewDelegate {
+        fn preferred_size(&self, _view: Option<&mut View>) -> Size {
+            Size { width: 1280, height: 800 }
+        }
+    }
+
+    impl PanelDelegate {}
+
+    impl WindowDelegate {
+        fn on_window_created(&self, window: Option<&mut Window>) {
+            if let Some(window) = window {
+                build_window(window.clone());
+            }
+        }
+
+        fn can_close(&self, _window: Option<&mut Window>) -> i32 {
+            APP.with(|cell| {
+                let app = cell.borrow();
+                let Some(app) = app.as_ref() else { return 1 };
+                let ui_done = app.ui.browser().and_then(|b| b.host()).is_none_or(|h| h.try_close_browser() != 0);
+                i32::from(app.browser.engine().try_close_all() && ui_done)
+            })
+        }
+
+        fn on_window_destroyed(&self, _window: Option<&mut Window>) {
+            APP.with(|a| a.borrow_mut().take());
+            quit_message_loop();
+        }
+    }
+}
+
+wrap_browser_view_delegate! {
+    struct UiViewDelegate {}
+
+    impl ViewDelegate {
+        fn preferred_size(&self, _view: Option<&mut View>) -> Size {
+            Size { width: UI_WIDTH, height: 600 }
+        }
+    }
+
+    impl BrowserViewDelegate {
+        fn browser_runtime_style(&self) -> RuntimeStyle {
+            RuntimeStyle::ALLOY
+        }
+    }
+}
+
+wrap_task! {
+    struct TickTask;
+
+    impl Task {
+        fn execute(&self) {
+            let alive = APP.with(|cell| match cell.try_borrow_mut() {
+                Ok(mut app) => match app.as_mut() {
+                    Some(app) => {
+                        app.tick();
+                        true
+                    }
+                    None => false,
+                },
+                // Busy (re-entered from a CEF callback): skip this tick.
+                Err(_) => true,
+            });
+            if alive {
+                schedule_tick();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::data_url;
+
+    #[test]
+    fn data_url_escapes_markup() {
+        assert_eq!(
+            data_url("<p>a b#</p>"),
+            "data:text/html;charset=utf-8,%3Cp%3Ea%20b%23%3C%2Fp%3E"
+        );
+    }
+}

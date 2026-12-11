@@ -1,0 +1,542 @@
+//! CEF implementation of [`rb_engine::Engine`].
+//!
+//! Spike S1 status: type-checks against `cef` 158 (`--features dox`) but has
+//! **not been run yet**: the CEF binaries could not be downloaded in the
+//! environment where it was written. Items marked `[verify]` are the spike's
+//! open questions.
+//!
+//! Model: one CEF Views window. The app puts a fixed-width UI view on the left
+//! and a content [`Panel`] (fill layout) on the right; every tab is a
+//! [`BrowserView`] inside that panel, and only the active one is visible.
+//!
+//! Threading: CEF objects may only be touched on CEF's UI thread, so
+//! [`CefEngine`] is `!Send` (it holds CEF ref-counted handles) and every
+//! method asserts the thread in debug builds. Handlers that CEF calls on
+//! other threads (resource loading runs on the IO thread) only touch
+//! [`Shared`], which is `Send + Sync`.
+//!
+//! This crate has no `unsafe` of its own: the `cef` crate wraps the C API.
+//! It is still the only crate allowed to depend on `cef` (ADR 0002).
+
+use cef::*;
+use rb_core::TabId;
+use rb_engine::{Command, Engine, EngineError, EngineEvent, RendererGoneReason};
+use rb_privacy::{Decision, PrivacyEngine, ResourceType as Rt};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tracing::{debug, warn};
+
+/// `cef_event_flags_t` bits (stable across CEF versions).
+const EVENTFLAG_SHIFT_DOWN: u32 = 1 << 1;
+const EVENTFLAG_CONTROL_DOWN: u32 = 1 << 2;
+
+/// Browser-level keyboard shortcuts. A stand-in for the real UI until the
+/// UI↔core IPC lands; handled by the app on the UI thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    NewTab,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+    Reload,
+    /// Freeze every hidden tab now (demo of the lifecycle path).
+    SleepOthers,
+}
+
+/// State shared with handlers that may run on any CEF thread.
+pub struct Shared {
+    events: Mutex<Vec<EngineEvent>>,
+    privacy: Option<Arc<PrivacyEngine>>,
+    /// Called on the UI thread when the user presses a browser shortcut.
+    on_shortcut: fn(Shortcut),
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("privacy", &self.privacy)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Shared {
+    pub fn new(privacy: Option<Arc<PrivacyEngine>>, on_shortcut: fn(Shortcut)) -> Arc<Self> {
+        Arc::new(Self {
+            events: Mutex::new(Vec::new()),
+            privacy,
+            on_shortcut,
+        })
+    }
+
+    fn push(&self, event: EngineEvent) {
+        // A poisoned lock means a handler panicked; keep the browser alive and keep reporting.
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(event);
+    }
+}
+
+/// Which CEF runtime style content views use. Spike S1 compares them:
+/// Alloy gives a bare view for our own UI; Chrome style supports Chrome
+/// extensions and Chrome's DevTools window. `[verify]` which styles may share one window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentStyle {
+    Alloy,
+    Chrome,
+}
+
+impl ContentStyle {
+    fn runtime_style(self) -> RuntimeStyle {
+        match self {
+            ContentStyle::Alloy => RuntimeStyle::ALLOY,
+            ContentStyle::Chrome => RuntimeStyle::CHROME,
+        }
+    }
+}
+
+pub struct CefEngine {
+    content: Panel,
+    views: HashMap<TabId, BrowserView>,
+    shared: Arc<Shared>,
+    style: ContentStyle,
+    devtools_message_id: i32,
+}
+
+impl std::fmt::Debug for CefEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CefEngine")
+            .field("views", &self.views.len())
+            .field("style", &self.style)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CefEngine {
+    /// `content` must already be in a window and use a fill layout.
+    pub fn new(content: Panel, shared: Arc<Shared>, style: ContentStyle) -> Self {
+        Self {
+            content,
+            views: HashMap::new(),
+            shared,
+            style,
+            devtools_message_id: 0,
+        }
+    }
+
+    fn browser(&self, tab: TabId) -> Result<Browser, EngineError> {
+        self.views
+            .get(&tab)
+            .and_then(|v| v.browser())
+            .ok_or(EngineError::NoView(tab))
+    }
+
+    fn host(&self, tab: TabId) -> Result<BrowserHost, EngineError> {
+        self.browser(tab)?.host().ok_or(EngineError::NoView(tab))
+    }
+
+    /// Send a CDP command to the tab over CEF's in-process DevTools channel.
+    /// The reply is not awaited; a DevTools message observer will collect
+    /// replies once the DevTools bridge (rb-devtools) exists.
+    fn cdp(
+        &mut self,
+        tab: TabId,
+        method: &str,
+        params: &[(&str, &str)],
+    ) -> Result<(), EngineError> {
+        let host = self.host(tab)?;
+        let mut dict = dictionary_value_create()
+            .ok_or_else(|| EngineError::Failed(tab, "dictionary_value_create".into()))?;
+        for (k, v) in params {
+            dict.set_string(Some(&CefString::from(*k)), Some(&CefString::from(*v)));
+        }
+        self.devtools_message_id += 1;
+        let ok = host.execute_dev_tools_method(
+            self.devtools_message_id,
+            Some(&CefString::from(method)),
+            Some(&mut dict),
+        );
+        if ok == 0 {
+            return Err(EngineError::Failed(tab, format!("CDP {method} rejected")));
+        }
+        Ok(())
+    }
+
+    /// Ask every tab's browser to close, for window shutdown. Returns true
+    /// once all of them can close immediately; CEF retries the window close
+    /// after pending browsers finish closing.
+    pub fn try_close_all(&self) -> bool {
+        // Ask every browser, not just until the first refusal: each must start closing.
+        let mut all = true;
+        for host in self
+            .views
+            .values()
+            .filter_map(|bv| bv.browser().and_then(|b| b.host()))
+        {
+            all &= host.try_close_browser() != 0;
+        }
+        all
+    }
+
+    pub fn view_count(&self) -> usize {
+        self.views.len()
+    }
+
+    fn remove_view(&mut self, tab: TabId) -> Result<(), EngineError> {
+        let bv = self.views.remove(&tab).ok_or(EngineError::NoView(tab))?;
+        if let Some(host) = bv.browser().and_then(|b| b.host()) {
+            // Force: skip beforeunload. The planner never discards tabs that registered one.
+            host.close_browser(1);
+        }
+        let mut view = View::from(&bv);
+        self.content.remove_child_view(Some(&mut view));
+        Ok(())
+    }
+}
+
+impl Engine for CefEngine {
+    fn execute(&mut self, cmd: Command) -> Result<(), EngineError> {
+        debug_assert_ne!(
+            currently_on(ThreadId::UI),
+            0,
+            "CefEngine used off the UI thread"
+        );
+        debug!(?cmd, "engine command");
+        match cmd {
+            Command::CreateView { tab, url, visible } => {
+                if self.views.contains_key(&tab) {
+                    return Err(EngineError::ViewExists(tab));
+                }
+                let mut client = TabClient::new(tab, self.shared.clone());
+                let mut delegate = ContentViewDelegate::new(self.style.runtime_style());
+                let bv = browser_view_create(
+                    Some(&mut client),
+                    Some(&CefString::from(url.as_str())),
+                    Some(&BrowserSettings::default()),
+                    None,
+                    None,
+                    Some(&mut delegate),
+                )
+                .ok_or_else(|| {
+                    EngineError::Failed(tab, "browser_view_create returned null".into())
+                })?;
+                let mut view = View::from(&bv);
+                view.set_visible(i32::from(visible));
+                self.content.add_child_view(Some(&mut view));
+                self.content.layout();
+                self.views.insert(tab, bv);
+            }
+            Command::Navigate { tab, url } => {
+                let frame = self
+                    .browser(tab)?
+                    .main_frame()
+                    .ok_or(EngineError::NoView(tab))?;
+                frame.load_url(Some(&CefString::from(url.as_str())));
+            }
+            Command::SetVisible { tab, visible } => {
+                let bv = self.views.get(&tab).ok_or(EngineError::NoView(tab))?;
+                View::from(bv).set_visible(i32::from(visible));
+                if visible {
+                    View::from(bv).request_focus();
+                }
+            }
+            Command::Freeze { tab } => {
+                // [verify] S2: effect and memory reclaimed per site; whether the
+                // page must be hidden first (it always is when the planner asks).
+                self.cdp(tab, "Page.setWebLifecycleState", &[("state", "frozen")])?;
+                if let Err(e) = self.cdp(tab, "Memory.forciblyPurgeJavaScriptMemory", &[]) {
+                    debug!(%tab, error = %e, "purge after freeze failed");
+                }
+            }
+            Command::Resume { tab } => {
+                self.cdp(tab, "Page.setWebLifecycleState", &[("state", "active")])?
+            }
+            Command::Discard { tab } | Command::Close { tab } => self.remove_view(tab)?,
+            Command::Reload { tab } => self.browser(tab)?.reload(),
+            Command::GoBack { tab } => self.browser(tab)?.go_back(),
+            Command::GoForward { tab } => self.browser(tab)?.go_forward(),
+        }
+        Ok(())
+    }
+
+    fn drain_events(&mut self) -> Vec<EngineEvent> {
+        std::mem::take(&mut *self.shared.events.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CEF handlers. One client per tab, so every callback knows its TabId without
+// a browser-id lookup table.
+// ---------------------------------------------------------------------------
+
+wrap_browser_view_delegate! {
+    struct ContentViewDelegate {
+        runtime_style: RuntimeStyle,
+    }
+
+    impl ViewDelegate {}
+
+    impl BrowserViewDelegate {
+        fn browser_runtime_style(&self) -> RuntimeStyle {
+            self.runtime_style
+        }
+    }
+}
+
+wrap_client! {
+    pub struct TabClient {
+        tab: TabId,
+        shared: Arc<Shared>,
+    }
+
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(TabLifeSpan::new(self.tab, self.shared.clone()))
+        }
+
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(TabDisplay::new(self.tab, self.shared.clone()))
+        }
+
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(TabRequests::new(self.tab, self.shared.clone()))
+        }
+
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(TabKeys::new(self.shared.clone()))
+        }
+
+        fn audio_handler(&self) -> Option<AudioHandler> {
+            Some(TabAudio::new(self.tab, self.shared.clone()))
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct TabLifeSpan {
+        tab: TabId,
+        shared: Arc<Shared>,
+    }
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, _browser: Option<&mut Browser>) {
+            self.shared.push(EngineEvent::ViewCreated { tab: self.tab });
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            self.shared.push(EngineEvent::ViewClosed { tab: self.tab });
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct TabDisplay {
+        tab: TabId,
+        shared: Arc<Shared>,
+    }
+
+    impl DisplayHandler {
+        fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
+            let is_main = frame.map(|f| f.is_main() != 0).unwrap_or(false);
+            if let (true, Some(url)) = (is_main, url) {
+                self.shared.push(EngineEvent::UrlChanged { tab: self.tab, url: url.to_string() });
+            }
+        }
+
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            if let Some(title) = title {
+                self.shared.push(EngineEvent::TitleChanged { tab: self.tab, title: title.to_string() });
+            }
+        }
+    }
+}
+
+wrap_audio_handler! {
+    struct TabAudio {
+        tab: TabId,
+        shared: Arc<Shared>,
+    }
+
+    impl AudioHandler {
+        fn on_audio_stream_started(&self, _browser: Option<&mut Browser>, _params: Option<&AudioParameters>, _channels: i32) {
+            self.shared.push(EngineEvent::AudibleChanged { tab: self.tab, audible: true });
+        }
+
+        fn on_audio_stream_stopped(&self, _browser: Option<&mut Browser>) {
+            self.shared.push(EngineEvent::AudibleChanged { tab: self.tab, audible: false });
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct TabRequests {
+        tab: TabId,
+        shared: Arc<Shared>,
+    }
+
+    impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: i32,
+            _is_download: i32,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut i32>,
+        ) -> Option<ResourceRequestHandler> {
+            let privacy = self.shared.privacy.clone()?;
+            Some(Shields::new(privacy))
+        }
+
+        fn on_render_process_terminated(
+            &self,
+            _browser: Option<&mut Browser>,
+            status: TerminationStatus,
+            error_code: i32,
+            _error_string: Option<&CefString>,
+        ) {
+            let reason = if status == TerminationStatus::PROCESS_CRASHED {
+                RendererGoneReason::Crashed
+            } else if status == TerminationStatus::PROCESS_WAS_KILLED {
+                RendererGoneReason::Killed
+            } else if status == TerminationStatus::PROCESS_OOM || status == TerminationStatus::EVICTED_FOR_MEMORY {
+                RendererGoneReason::OutOfMemory
+            } else {
+                RendererGoneReason::Other
+            };
+            warn!(tab = %self.tab, ?reason, error_code, "renderer terminated");
+            self.shared.push(EngineEvent::RendererGone { tab: self.tab, reason });
+        }
+    }
+}
+
+// Network-level blocking. Runs on CEF's IO thread for every subresource, so it
+// only reads the privacy engine's current snapshot (no waiting on updates).
+wrap_resource_request_handler! {
+    struct Shields {
+        privacy: Arc<PrivacyEngine>,
+    }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            let Some(request) = request else { return ReturnValue::CONTINUE };
+            let url = CefString::from(&request.url()).to_string();
+            // The top-level site; fall back to the requesting frame's URL.
+            let mut source = CefString::from(&request.first_party_for_cookies()).to_string();
+            if source.is_empty() {
+                source = frame.map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+            }
+            match self.privacy.decide(&url, &source, resource_type(request.resource_type())) {
+                Decision::Allow => ReturnValue::CONTINUE,
+                // TODO: serve redirect resources (no-op scripts) by rewriting the request URL.
+                Decision::Block | Decision::Redirect(_) => ReturnValue::CANCEL,
+            }
+        }
+    }
+}
+
+fn resource_type(t: cef::ResourceType) -> Rt {
+    use cef::ResourceType as C;
+    if t == C::MAIN_FRAME {
+        Rt::Document
+    } else if t == C::SUB_FRAME {
+        Rt::Subdocument
+    } else if t == C::STYLESHEET {
+        Rt::Stylesheet
+    } else if t == C::SCRIPT || t == C::WORKER || t == C::SHARED_WORKER {
+        Rt::Script
+    } else if t == C::IMAGE || t == C::FAVICON {
+        Rt::Image
+    } else if t == C::FONT_RESOURCE {
+        Rt::Font
+    } else if t == C::MEDIA {
+        Rt::Media
+    } else if t == C::XHR {
+        Rt::Xhr
+    } else if t == C::PING {
+        Rt::Ping
+    } else {
+        Rt::Other
+    }
+}
+
+wrap_keyboard_handler! {
+    struct TabKeys {
+        shared: Arc<Shared>,
+    }
+
+    impl KeyboardHandler {
+        fn on_pre_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: OsKeyEvent<'_>,
+            _is_keyboard_shortcut: Option<&mut i32>,
+        ) -> i32 {
+            let Some(event) = event else { return 0 };
+            if event.type_ != KeyEventType::RAWKEYDOWN {
+                return 0;
+            }
+            match shortcut_for(event.modifiers, event.windows_key_code) {
+                Some(s) => {
+                    (self.shared.on_shortcut)(s);
+                    1
+                }
+                None => 0,
+            }
+        }
+    }
+}
+
+/// The native key event CEF passes alongside its own, which differs per OS.
+#[cfg(target_os = "linux")]
+type OsKeyEvent<'a> = Option<&'a mut cef::sys::XEvent>;
+#[cfg(target_os = "windows")]
+type OsKeyEvent<'a> = Option<&'a mut cef::sys::MSG>;
+#[cfg(target_os = "macos")]
+type OsKeyEvent<'a> = *mut u8;
+
+/// Map a key press to a shortcut. Pure, so it is unit-tested without CEF.
+pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
+    let ctrl = modifiers & EVENTFLAG_CONTROL_DOWN != 0;
+    let shift = modifiers & EVENTFLAG_SHIFT_DOWN != 0;
+    if !ctrl {
+        return None;
+    }
+    // Windows virtual-key codes, which CEF reports on every platform.
+    match (key_code, shift) {
+        (0x54, false) => Some(Shortcut::NewTab),   // T
+        (0x57, false) => Some(Shortcut::CloseTab), // W
+        (0x09, false) => Some(Shortcut::NextTab),  // Tab
+        (0x09, true) => Some(Shortcut::PreviousTab),
+        (0x52, false) => Some(Shortcut::Reload),     // R
+        (0x53, true) => Some(Shortcut::SleepOthers), // Shift+S
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts() {
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x54),
+            Some(Shortcut::NewTab)
+        );
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN, 0x09),
+            Some(Shortcut::PreviousTab)
+        );
+        assert_eq!(shortcut_for(0, 0x54), None);
+        assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x41), None);
+    }
+}
