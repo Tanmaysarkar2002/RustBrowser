@@ -529,6 +529,7 @@ dependencies = [
  "rb-lifecycle",
  "rb-metrics",
  "rb-privacy",
+ "rb-session",
  "serde",
  "serde_json",
  "tracing",
@@ -1246,6 +1247,18 @@ dependencies = [
  "adblock",
  "arc-swap",
  "criterion",
+]
+
+[[package]]
+name = "rb-session"
+version = "0.1.0"
+dependencies = [
+ "rb-core",
+ "rb-tabs",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

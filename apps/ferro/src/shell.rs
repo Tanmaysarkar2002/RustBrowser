@@ -11,9 +11,10 @@ use rb_lifecycle::{Policy, SystemInfo};
 use rb_privacy::PrivacyEngine;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
 const UI_WIDTH: i32 = 260;
@@ -25,9 +26,14 @@ const MEMORY_EVERY_TICKS: u32 = 5;
 const SIDEBAR_HTML: &str = include_str!("ui/sidebar.html");
 const TOOLBAR_HTML: &str = include_str!("ui/toolbar.html");
 const TOOLBAR_HEIGHT: i32 = 48;
+/// Save the session at most this often while it keeps changing.
+const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(2);
 
 struct Config {
+    /// `--urls`: opened as new tabs (after the restored session); the first is shown.
     urls: Vec<String>,
+    /// The session file, or `None` with `--no-session` and in scenarios.
+    session: Option<PathBuf>,
     home: String,
     style: ContentStyle,
     privacy: Option<Arc<PrivacyEngine>>,
@@ -63,6 +69,14 @@ struct Shell {
     /// Set inside `tick`; the window is closed once `APP` is no longer borrowed,
     /// because CEF calls `can_close` synchronously from `Window::close`.
     close_requested: bool,
+    session: Option<SessionFile>,
+}
+
+/// Where the session is saved, and what was saved last.
+struct SessionFile {
+    path: PathBuf,
+    last: RefCell<String>,
+    last_saved: Cell<Option<Instant>>,
 }
 
 thread_local! {
@@ -128,21 +142,29 @@ fn switch(cmd_line: &CommandLine, name: &str) -> String {
 
 fn read_config(cmd_line: &CommandLine) -> Config {
     let home = "https://example.com/".to_owned();
-    let mut urls: Vec<String> = switch(cmd_line, "urls")
+    let urls: Vec<String> = switch(cmd_line, "urls")
         .split(',')
         .map(str::trim)
         .filter(|u| !u.is_empty())
         .map(String::from)
         .collect();
-    if urls.is_empty() {
-        urls.push(home.clone());
-    }
     let style = match switch(cmd_line, "content-style").as_str() {
         "chrome" => ContentStyle::Chrome,
         _ => ContentStyle::Alloy,
     };
     let privacy = load_filter_lists(&switch(cmd_line, "filter-lists"));
     let scenario = Some(switch(cmd_line, "scenario")).filter(|s| !s.is_empty());
+    let session =
+        if scenario.is_some() || cmd_line.has_switch(Some(&CefString::from("no-session"))) != 0 {
+            None
+        } else {
+            let custom = switch(cmd_line, "session");
+            Some(if custom.is_empty() {
+                PathBuf::from(profile_dir()).join("session.json")
+            } else {
+                PathBuf::from(custom)
+            })
+        };
     let scenario_out = Some(switch(cmd_line, "scenario-out"))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "scenario-report.md".into());
@@ -159,6 +181,7 @@ fn read_config(cmd_line: &CommandLine) -> Config {
     }
     Config {
         urls,
+        session,
         home,
         style,
         privacy,
@@ -213,6 +236,79 @@ fn data_url(html: &str) -> String {
 impl Shell {
     fn now(&self) -> Millis {
         Millis(u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX))
+    }
+
+    /// Save the session if it changed: at most every `SESSION_SAVE_INTERVAL`,
+    /// or right away with `now`. Takes `&self` so `can_close` can call it.
+    fn save_session(&self, now: bool) {
+        let Some(file) = &self.session else { return };
+        let session = rb_session::capture(self.browser.tabs(), self.workspace);
+        let json = serde_json::to_string(&session).unwrap_or_default();
+        if *file.last.borrow() == json {
+            return;
+        }
+        if !now
+            && file
+                .last_saved
+                .get()
+                .is_some_and(|t| t.elapsed() < SESSION_SAVE_INTERVAL)
+        {
+            return; // Still changed on the next tick, so saved then.
+        }
+        match rb_session::save(&file.path, &session) {
+            Ok(()) => {
+                debug!(tabs = session.tab_count(), "session saved");
+                *file.last.borrow_mut() = json;
+                file.last_saved.set(Some(Instant::now()));
+            }
+            Err(e) => warn!(path = %file.path.display(), error = %e, "could not save the session"),
+        }
+    }
+
+    /// Restore the saved session, if any. Returns the tab to show.
+    fn restore_session(&mut self) -> Option<rb_core::TabId> {
+        let path = self.session.as_ref()?.path.clone();
+        match rb_session::load(&path) {
+            Ok(Some(session)) if session.tab_count() > 0 => {
+                let restored = rb_session::restore(&session, self.now());
+                *self.browser.tabs_mut() = restored.store;
+                self.workspace = restored.current;
+                info!(tabs = session.tab_count(), path = %path.display(), "session restored");
+                restored.active.or_else(|| {
+                    self.browser
+                        .tabs()
+                        .tabs_in(self.workspace)
+                        .ok()?
+                        .next()
+                        .map(|t| t.id)
+                })
+            }
+            Ok(_) => None,
+            Err(rb_session::SessionError::TooNew(v)) => {
+                // Never overwrite what a newer version saved.
+                warn!(
+                    format = v,
+                    "session saved by a newer Ferro; not restoring or saving it"
+                );
+                self.session = None;
+                None
+            }
+            Err(e) => {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                match rb_session::quarantine(&path, stamp) {
+                    Ok(moved) => {
+                        warn!(error = %e, moved_to = %moved.display(), "session damaged; starting fresh")
+                    }
+                    Err(e2) => {
+                        warn!(error = %e, error2 = %e2, "session damaged and could not be moved; not saving");
+                        self.session = None;
+                    }
+                }
+                None
+            }
+        }
     }
 
     fn active(&self) -> Option<rb_core::TabId> {
@@ -490,6 +586,7 @@ impl Shell {
             self.refresh();
             return;
         }
+        self.save_session(false);
         if self.ticks % MEMORY_EVERY_TICKS == 1 {
             let (bytes, pressure) = sample_system();
             self.last_memory = bytes;
@@ -686,6 +783,11 @@ fn build_window(window: Window) {
         scenario: None,
         scenario_out: config.scenario_out.clone(),
         close_requested: false,
+        session: config.session.clone().map(|path| SessionFile {
+            path,
+            last: RefCell::new(String::new()),
+            last_saved: Cell::new(None),
+        }),
     };
 
     if config.scenario.as_deref() == Some("s2") {
@@ -695,15 +797,22 @@ fn build_window(window: Window) {
             "running scenario s2"
         );
     } else {
-        // Every URL becomes a tab, but only the first loads: the rest stay Unloaded until visited.
+        // Restored tabs and every URL become tabs, but only the one shown
+        // loads: the rest stay Unloaded until visited.
+        let restored = app.restore_session();
         let now = app.now();
-        let ids: Vec<_> = config
+        let ws = app.workspace;
+        let mut ids: Vec<_> = config
             .urls
             .iter()
-            .filter_map(|u| app.browser.open(workspace, u, now).ok())
+            .filter_map(|u| app.browser.open(ws, u, now).ok())
             .collect();
-        if let Some(first) = ids.first() {
-            if let Err(e) = app.browser.activate(*first, now) {
+        if ids.is_empty() && restored.is_none() {
+            let home = app.home.clone();
+            ids.extend(app.browser.open(ws, &home, now).ok());
+        }
+        if let Some(show) = ids.first().copied().or(restored) {
+            if let Err(e) = app.browser.activate(show, now) {
                 error!(error = %e, "could not load the first tab");
             }
         }
@@ -799,6 +908,11 @@ wrap_window_delegate! {
                         return 0;
                     }
                 }
+                if !CLOSING.get() {
+                    if let Some(app) = app.as_ref() {
+                        app.save_session(true);
+                    }
+                }
                 CLOSING.set(true);
                 let Some(app) = app.as_ref() else { return 1 };
                 // Repeated by the tick task until every browser is ready.
@@ -856,6 +970,9 @@ wrap_task! {
                 Ok(mut app) => match app.as_mut() {
                     Some(app) => {
                         if app.close_requested {
+                            if !CLOSING.get() {
+                                app.save_session(true);
+                            }
                             CLOSING.set(true);
                         } else if !CLOSING.get() {
                             app.tick();

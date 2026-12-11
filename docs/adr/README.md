@@ -9,5 +9,6 @@ Each ADR records one decision, the alternatives considered, and its consequences
 | [0003](0003-ui-technology.md) | UI technology: decided by measured spike | Proposed (pending spike S4) |
 | [0004](0004-freeze-before-discard.md) | Tab lifecycle: freeze-first, guarded discard | Accepted (after S2) |
 | [0005](0005-page-snapshots.md) | Page snapshots before discard | Accepted |
+| [0006](0006-session-file.md) | Sessions as one atomically replaced file | Accepted |
 
 Background and evidence: [Phase 1 feasibility study](../01-feasibility-study.md).

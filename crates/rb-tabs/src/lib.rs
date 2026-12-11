@@ -319,6 +319,27 @@ impl TabStore {
         Ok(ws.order.iter().map(|id| &self.tabs[id]))
     }
 
+    /// Groups of a workspace, in creation order.
+    pub fn groups_in(&self, workspace: WorkspaceId) -> impl Iterator<Item = &Group> {
+        self.groups
+            .values()
+            .filter(move |g| g.workspace == workspace)
+    }
+
+    /// Record which tab a workspace shows when the user switches to it,
+    /// without loading or changing any tab (session restore of workspaces
+    /// other than the current one).
+    pub fn remember_active(&mut self, workspace: WorkspaceId, tab: TabId) -> Result<(), TabError> {
+        if self.tab(tab)?.workspace != workspace {
+            return Err(TabError::UnknownTab(tab));
+        }
+        self.workspaces
+            .get_mut(&workspace)
+            .ok_or(TabError::UnknownWorkspace(workspace))?
+            .active = Some(tab);
+        Ok(())
+    }
+
     pub fn lifecycle_snapshot(&self) -> Vec<TabInfo> {
         self.tabs.values().map(Tab::lifecycle_info).collect()
     }

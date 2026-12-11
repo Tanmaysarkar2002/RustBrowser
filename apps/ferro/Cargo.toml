@@ -15,6 +15,7 @@ rb-core.workspace = true
 rb-lifecycle.workspace = true
 rb-engine.workspace = true
 rb-browser.workspace = true
+rb-session.workspace = true
 rb-privacy.workspace = true
 rb-metrics.workspace = true
 rb-engine-cef.workspace = true

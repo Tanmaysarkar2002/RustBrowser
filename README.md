@@ -5,6 +5,7 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 > **Status: Phase 1 spikes.** The Rust core builds and is tested. The CEF shell runs on Linux (sandboxed). It has:
 >
 > - a live tab sidebar with pinned tabs and a right-click menu (pin, never sleep, close);
+> - session restore: tabs, pins and workspaces come back after a restart or crash, loading lazily ([ADR 0006](docs/adr/0006-session-file.md));
 > - a URL bar;
 > - docked DevTools;
 > - ad blocking;
@@ -23,6 +24,7 @@ An original design in the spirit of Dia's calm, sidebar-first browsing, built ar
 | `rb-core` | IDs, `Millis` (testable time), `TabState`, `Pressure` | no |
 | `rb-lifecycle` | Tab state machine + pure freeze/discard **planner** with property-tested safety rules | no |
 | `rb-tabs` | Tabs, groups, workspaces | no |
+| `rb-session` | Session save and restore | no |
 | `rb-engine` | Engine-neutral `Engine` trait (commands in, events out) + a mock engine | no |
 | `rb-browser` | Coordinator: tab model + planner + engine, crash recovery | no |
 | `rb-privacy` | Ad/tracker blocking on Brave's `adblock` engine, hot-swappable lists, per-site shields | no |
