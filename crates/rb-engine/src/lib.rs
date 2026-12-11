@@ -113,6 +113,11 @@ pub enum EngineEvent {
     ViewClosed {
         tab: TabId,
     },
+    /// DevTools opened or closed for the tab.
+    DevToolsChanged {
+        tab: TabId,
+        open: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

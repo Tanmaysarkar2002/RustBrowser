@@ -23,6 +23,8 @@ pub struct UiState {
     /// Requests blocked on the active tab's current page.
     pub blocked: u32,
     pub shields: bool,
+    /// DevTools is open for the active tab.
+    pub devtools: bool,
     pub tabs: Vec<UiTab>,
     pub memory: UiMemory,
 }
@@ -67,6 +69,7 @@ pub enum UiCommand {
     Forward,
     Reload,
     SleepOthers,
+    DevTools,
 }
 
 pub fn parse_command(body: &str) -> Result<UiCommand, serde_json::Error> {
@@ -175,6 +178,10 @@ mod tests {
             }
         );
         assert!(parse_command(r#"{"cmd":"activate"}"#).is_err());
+        assert_eq!(
+            parse_command(r#"{"cmd":"dev_tools"}"#).unwrap(),
+            UiCommand::DevTools
+        );
         assert!(parse_command(r#"{"cmd":"rm_rf"}"#).is_err());
         assert!(parse_command("not json").is_err());
     }
@@ -236,6 +243,7 @@ mod tests {
             can_forward: false,
             blocked: 2,
             shields: true,
+            devtools: false,
             tabs: vec![UiTab {
                 id: 1,
                 title: "</script><b>".into(),

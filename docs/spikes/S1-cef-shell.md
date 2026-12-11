@@ -28,6 +28,17 @@ Also found:
 - CEF needs an `$ORIGIN` rpath (`apps/ferro/build.rs`) to find `libcef.so`.
 - Without extra switches CEF phones home (see the privacy note in S2).
 
+## DevTools (2026-12-11)
+
+Chrome's own DevTools, docked on the right of the page, one per tab. Open and close it with F12, Ctrl+Shift+I or the toolbar button.
+
+- `show_dev_tools` with Chrome runtime style: CEF 158 refuses Alloy style for DevTools popups. `on_popup_browser_view_created` adds the popup's view to a dock panel next to the content, using the tab id as the view id. Only the visible tab's DevTools is shown.
+- A tab with DevTools open is never frozen (`devtools_attached`).
+- **Closing it is unusual.** For a docked Chrome-style DevTools, CEF 158 skips the DevTools browser's `do_close` and asks the *host window* to close instead. The shell refuses window closes for 500 ms after Ferro closed a DevTools. The engine then reports the close itself.
+- **Undocking is deferred.** Removing the docked view while CEF tears the browser down segfaults. The view is hidden and marked stale, and removed a second later.
+- **Quitting with DevTools open** needs `close_dev_tools` first: the DevTools browser otherwise keeps the window alive.
+- DevTools costs about 110 MB while open.
+
 ## Original run instructions
 
 ```sh

@@ -197,6 +197,9 @@ impl<E: Engine> Browser<E> {
         match event {
             EngineEvent::UrlChanged { tab, url } => self.tabs.tab_mut(tab)?.url = url,
             EngineEvent::TitleChanged { tab, title } => self.tabs.tab_mut(tab)?.title = title,
+            EngineEvent::DevToolsChanged { tab, open } => {
+                self.tabs.tab_mut(tab)?.signals.devtools_attached = open
+            }
             EngineEvent::AudibleChanged { tab, audible } => {
                 self.tabs.tab_mut(tab)?.signals.audible = audible
             }

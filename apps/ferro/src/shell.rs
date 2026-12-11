@@ -241,6 +241,7 @@ impl Shell {
             can_back,
             can_forward,
             blocked: active.map_or(0, |id| self.browser.engine().blocked_count(id)),
+            devtools: active_tab.is_some_and(|t| t.signals.devtools_attached),
             shields: self.shields,
             memory: UiMemory {
                 bytes: self.last_memory,
@@ -340,6 +341,10 @@ impl Shell {
                 self.handle(Shortcut::SleepOthers);
                 Ok(())
             }
+            UiCommand::DevTools => {
+                self.handle(Shortcut::DevTools);
+                Ok(())
+            }
         };
         if let Err(e) = result {
             warn!(error = %e, "UI command failed");
@@ -416,6 +421,15 @@ impl Shell {
                 info!(frozen = n, "slept hidden tabs");
                 Ok(())
             }
+            Shortcut::DevTools => match self.active() {
+                Some(id) => self
+                    .browser
+                    .engine_mut()
+                    .toggle_devtools(id)
+                    .map(|open| info!(tab = %id, open, "devtools"))
+                    .map_err(Into::into),
+                None => Ok(()),
+            },
             Shortcut::FocusAddress => {
                 View::from(&self.toolbar).request_focus();
                 if let Some(frame) = self.toolbar.browser().and_then(|b| b.main_frame()) {
@@ -587,13 +601,33 @@ fn build_window(window: Window) {
     let mut toolbar_view = View::from(&toolbar);
     column.add_child_view(Some(&mut toolbar_view));
 
-    let Some(content) = panel_create(None) else {
-        error!("could not create the content panel");
+    // Body: the tab content, and the DevTools dock on its right.
+    let Some(body) = panel_create(None) else {
+        error!("could not create the body panel");
+        return;
+    };
+    let body_layout = body.set_to_box_layout(Some(&BoxLayoutSettings {
+        horizontal: 1,
+        cross_axis_alignment: AxisAlignment::STRETCH,
+        ..Default::default()
+    }));
+    let mut body_view = View::from(&body);
+    column.add_child_view(Some(&mut body_view));
+
+    let (Some(content), Some(dock)) = (panel_create(None), panel_create(None)) else {
+        error!("could not create the content panels");
         return;
     };
     content.set_to_fill_layout();
+    dock.set_to_fill_layout();
     let mut content_view = View::from(&content);
-    column.add_child_view(Some(&mut content_view));
+    let mut dock_view = View::from(&dock);
+    body.add_child_view(Some(&mut content_view));
+    body.add_child_view(Some(&mut dock_view));
+    if let Some(layout) = body_layout {
+        layout.set_flex_for_view(Some(&mut content_view), 1);
+        layout.set_flex_for_view(Some(&mut dock_view), 0);
+    }
 
     if let Some(layout) = layout {
         layout.set_flex_for_view(Some(&mut ui_view), 0);
@@ -601,10 +635,10 @@ fn build_window(window: Window) {
     }
     if let Some(layout) = column_layout {
         layout.set_flex_for_view(Some(&mut toolbar_view), 0);
-        layout.set_flex_for_view(Some(&mut content_view), 1);
+        layout.set_flex_for_view(Some(&mut body_view), 1);
     }
 
-    let engine = CefEngine::new(content, shared, config.style);
+    let engine = CefEngine::new(content, dock, shared, config.style);
     let mut browser = Browser::new(engine, Policy::default());
     let workspace = browser.add_workspace("Main");
     let mut app = Shell {
@@ -732,6 +766,12 @@ wrap_window_delegate! {
                 // Never panic across the FFI boundary: if the app is busy, refuse
                 // this close; the caller retries once the borrow has ended.
                 let Ok(app) = cell.try_borrow() else { return 0 };
+                if let Some(app) = app.as_ref() {
+                    if !CLOSING.get() && app.browser.engine().devtools_closed_recently() {
+                        debug!("refusing the window close that follows closing DevTools");
+                        return 0;
+                    }
+                }
                 CLOSING.set(true);
                 let Some(app) = app.as_ref() else { return 1 };
                 // Repeated by the tick task until every browser is ready.

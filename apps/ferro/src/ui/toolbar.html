@@ -22,6 +22,8 @@
   .icon-btn { flex: none; width: 32px; height: 32px; border-radius: 8px; color: var(--ink-2); display: flex; align-items: center; justify-content: center; }
   .icon-btn:hover:not(:disabled) { background: rgba(0,0,0,.06); }
   .icon-btn:disabled { color: var(--ink-3); cursor: default; }
+  .icon-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); }
+  #devtools { margin-left: 6px; }
 
   .address { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 34px; margin-left: 6px; padding: 0 5px 0 12px;
              border-radius: 10px; background: rgba(255,255,255,.75); }
@@ -46,6 +48,7 @@
     <input id="address" aria-label="Address and search" placeholder="Search or enter address (Ctrl L)" spellcheck="false">
     <span class="shields" id="shields" role="status"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="blocked">0</span></span>
   </form>
+  <button class="icon-btn" id="devtools" aria-label="Developer tools" aria-pressed="false" title="Developer tools (F12)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></svg></button>
 </div>
 
 <script>
@@ -79,6 +82,8 @@
       $('back').disabled = !s.can_back;
       $('forward').disabled = !s.can_forward;
       $('reload').disabled = s.active == null;
+      $('devtools').disabled = s.active == null;
+      $('devtools').setAttribute('aria-pressed', String(!!s.devtools));
       lastUrl = s.url;
       if (document.activeElement !== input) input.value = s.url;
       const sec = $('security');
@@ -109,6 +114,7 @@
   $('back').addEventListener('click', () => send({ cmd: 'back' }));
   $('forward').addEventListener('click', () => send({ cmd: 'forward' }));
   $('reload').addEventListener('click', () => send({ cmd: 'reload' }));
+  $('devtools').addEventListener('click', () => send({ cmd: 'dev_tools' }));
 
   send({ cmd: 'ready' });
 })();
