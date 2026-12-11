@@ -1,8 +1,8 @@
-# RustBrowser
+# Ferro
 
 A memory-efficient, privacy-first, developer-friendly desktop browser. It uses Chromium's engine through CEF, and a **Rust core** owns the browser layer: the tab lifecycle and memory policy, privacy filtering, sessions, process supervision, and DevTools integration.
 
-> **Status: Phase 1 spikes.** The Rust core builds and is tested. The CEF shell (spike S1) is written and type-checked on Linux/macOS/Windows but has not been run yet. See [S1](docs/spikes/S1-cef-shell.md).
+> **Status: Phase 1 spikes.** The Rust core builds and is tested. The CEF shell runs on Linux (sandboxed), with a live tab sidebar, a URL bar, tab freezing/discarding and ad blocking; Windows/macOS packaging is next. See [S1](docs/spikes/S1-cef-shell.md) and [S2](docs/spikes/S2-lifecycle.md).
 
 ## UI concept
 
@@ -21,7 +21,7 @@ An original design in the spirit of Dia's calm, sidebar-first browsing, built ar
 | `rb-metrics` | Process-tree PSS and Linux PSI memory pressure | no |
 | `rb-sim` | Lifecycle simulator: compares policies over a scripted 50-tab session | no |
 | `rb-engine-cef` | `Engine` on CEF 158; network blocking hook; CDP freeze | **yes** |
-| `apps/rustbrowser` | Spike S1 shell (Linux for now) | **yes** |
+| `apps/ferro` | Spike S1 shell (Linux for now) | **yes** |
 
 ## Build and test
 
@@ -37,13 +37,13 @@ RB_FILTER_LISTS=filter-lists/easylist.txt:filter-lists/easyprivacy.txt cargo ben
 Type-check the CEF crates without downloading CEF:
 
 ```sh
-cargo clippy --workspace --all-targets --features rb-engine-cef/dox,rustbrowser/dox
+cargo clippy --workspace --all-targets --features rb-engine-cef/dox,ferro/dox
 ```
 
 Run the shell (Linux, CEF downloaded by the build or via `CEF_PATH`):
 
 ```sh
-cargo run -p rustbrowser -- --urls=https://example.com,https://en.wikipedia.org \
+cargo run -p ferro -- --urls=https://example.com,https://en.wikipedia.org \
   --filter-lists=filter-lists/easylist.txt:filter-lists/easyprivacy.txt
 ```
 

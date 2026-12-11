@@ -5,7 +5,7 @@
 ## What exists
 
 - `crates/rb-engine-cef`: `rb_engine::Engine` on CEF (`cef` crate 158.1.0, CEF 158). One `Client` per tab, so every callback knows its `TabId`. It handles title/URL changes, audio start/stop (an exemption signal), renderer termination (crash recovery), keyboard shortcuts, and network blocking in `OnBeforeResourceLoad` through `rb-privacy`. Freezing goes over CEF's in-process CDP channel (`HeapProfiler.collectGarbage`, then `Page.setWebLifecycleState`; the purge was dropped after S2), and every CDP result is logged.
-- `apps/rustbrowser`: one CEF Views window with a 260 px UI view (a static page for now), a fill-layout content panel holding the tab views, a 1 s tick (engine events) and a 30 s lifecycle/memory tick (PSS of the process tree, Linux PSI pressure). It is driven by command-line URLs and keyboard shortcuts until the UI bridge exists; live state shows in the window title.
+- `apps/ferro`: one CEF Views window with a 260 px UI view (a static page for now), a fill-layout content panel holding the tab views, a 1 s tick (engine events) and a 30 s lifecycle/memory tick (PSS of the process tree, Linux PSI pressure). It is driven by command-line URLs and keyboard shortcuts until the UI bridge exists; live state shows in the window title.
 - No `unsafe` in our code. The `cef` crate wraps the C API.
 
 ## Verified
@@ -25,7 +25,7 @@
 6. **The Linux sandbox starts** with unprivileged user namespaces, running as a non-root user. Chromium refuses to run as root with the sandbox on, and we do not turn it off.
 
 Also found:
-- CEF needs an `$ORIGIN` rpath (`apps/rustbrowser/build.rs`) to find `libcef.so`.
+- CEF needs an `$ORIGIN` rpath (`apps/ferro/build.rs`) to find `libcef.so`.
 - Without extra switches CEF phones home (see the privacy note in S2).
 
 ## Original run instructions
@@ -34,7 +34,7 @@ Also found:
 cargo run -p export-cef-dir -- --force $HOME/.local/share/cef   # from the cef-rs repo, or let the build download it
 export CEF_PATH=$HOME/.local/share/cef LD_LIBRARY_PATH=$CEF_PATH
 ./scripts/fetch-filter-lists.sh
-cargo run -p rustbrowser -- --urls=https://example.com,https://en.wikipedia.org \
+cargo run -p ferro -- --urls=https://example.com,https://en.wikipedia.org \
   --filter-lists=filter-lists/easylist.txt:filter-lists/easyprivacy.txt
 ```
 
@@ -56,7 +56,7 @@ Open questions, each to be answered with evidence (screenshots, logs, numbers):
 - **UI bridge: done (interim channel).**
   - Core → UI: on every change, the shell sends the whole sidebar state to the page as JSON (`rb.render(...)`).
   - UI → core: the page sends typed commands (`console.debug("rb-ui:" + json)`). Only the UI view's own client reads them, so web pages in tabs can't send commands.
-  - Malformed or unknown commands are rejected (`apps/rustbrowser/src/ui.rs`, unit-tested).
+  - Malformed or unknown commands are rejected (`apps/ferro/src/ui.rs`, unit-tested).
   - Page-supplied titles are rendered with `textContent`, and the UI page has a strict CSP.
   - Replace with a message-router IPC once the helper process runs our Rust code (needed for form capture anyway).
 - Keyboard shortcuts work only while focus is in a tab, not in the sidebar.

@@ -1,4 +1,4 @@
-//! RustBrowser — spike S1 shell.
+//! Ferro — spike S1 shell.
 //!
 //! One CEF Views window: a fixed-width UI view on the left, the tab content
 //! panel on the right. The Rust core (`rb-browser`) owns the tabs, the
@@ -8,7 +8,7 @@
 //! driven by keyboard shortcuts and command-line URLs:
 //!
 //! ```text
-//! rustbrowser --urls https://a.example,https://b.example [--content-style alloy|chrome]
+//! ferro --urls https://a.example,https://b.example [--content-style alloy|chrome]
 //! Ctrl+T new tab · Ctrl+W close · Ctrl+Tab / Ctrl+Shift+Tab switch
 //! Ctrl+R reload · Ctrl+Shift+S sleep (freeze) all other tabs
 //! ```
@@ -34,7 +34,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(not(target_os = "linux"))]
 fn main() -> std::process::ExitCode {
     eprintln!(
-        "rustbrowser: this spike runs on Linux only so far (sandboxed Windows/macOS packaging is next)."
+        "ferro: this spike runs on Linux only so far (sandboxed Windows/macOS packaging is next)."
     );
     std::process::ExitCode::FAILURE
 }

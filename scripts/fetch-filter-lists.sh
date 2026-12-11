@@ -11,4 +11,4 @@ for list in easylist easyprivacy; do
 done
 echo
 echo "Use with:  RB_FILTER_LISTS=$dir/easylist.txt:$dir/easyprivacy.txt cargo bench -p rb-privacy"
-echo "      or:  rustbrowser --filter-lists=$dir/easylist.txt:$dir/easyprivacy.txt"
+echo "      or:  ferro --filter-lists=$dir/easylist.txt:$dir/easyprivacy.txt"

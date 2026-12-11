@@ -6,7 +6,7 @@
 
 ## How it was measured
 
-- `rustbrowser --scenario=s2 --urls=<base>,<page>,…` drives the real shell (`apps/rustbrowser/src/scenario.rs`).
+- `ferro --scenario=s2 --urls=<base>,<page>,…` drives the real shell (`apps/ferro/src/scenario.rs`).
   - The base tab stays open the whole time.
   - Each measured page goes through these steps: open → active → hidden → frozen → resumed → shown → discarded → restored → closed.
   - After each step it waits 4–10 s.

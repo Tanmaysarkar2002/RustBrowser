@@ -20,12 +20,12 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy (CEF crates type-checked without binaries)
-        run: cargo clippy --workspace --all-targets --features rb-engine-cef/dox,rustbrowser/dox -- -D warnings
+        run: cargo clippy --workspace --all-targets --features rb-engine-cef/dox,ferro/dox -- -D warnings
       - name: Test
-        run: cargo test --workspace --features rb-engine-cef/dox,rustbrowser/dox
+        run: cargo test --workspace --features rb-engine-cef/dox,ferro/dox
       - name: Simulator smoke run
         run: cargo run -p rb-sim --release -- --tabs 30 --hours 2
       - name: Type-check CEF crates for macOS and Windows
         run: |
-          cargo check -p rustbrowser --features dox --target x86_64-apple-darwin
-          cargo check -p rustbrowser --features dox --target x86_64-pc-windows-msvc
+          cargo check -p ferro --features dox --target x86_64-apple-darwin
+          cargo check -p ferro --features dox --target x86_64-pc-windows-msvc

@@ -1,5 +1,5 @@
 [package]
-name = "rustbrowser"
+name = "ferro"
 description = "Spike S1: the browser shell on CEF"
 version.workspace = true
 edition.workspace = true
@@ -25,7 +25,7 @@ serde_json.workspace = true
 tracing-subscriber.workspace = true
 
 [package.metadata.cef.bundle]
-helper_name = "rustbrowser_helper"
+helper_name = "ferro_helper"
 
 [lints]
 workspace = true

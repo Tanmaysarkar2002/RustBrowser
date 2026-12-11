@@ -4,7 +4,7 @@ use crate::scenario::Scenario;
 use crate::ui::{self, UiCommand, UiMemory, UiState, UiTab};
 use cef::*;
 use rb_browser::Browser;
-use rb_core::{Millis, Pressure, TabState, WorkspaceId};
+use rb_core::{Millis, Pressure, WorkspaceId};
 use rb_engine::{Command, Engine};
 use rb_engine_cef::{CefEngine, ContentStyle, Shared, Shortcut, UI_MESSAGE_PREFIX};
 use rb_lifecycle::{Policy, SystemInfo};
@@ -77,7 +77,7 @@ pub fn run() -> ExitCode {
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let args = args::Args::new();
     let Some(cmd_line) = args.as_cmd_line() else {
-        eprintln!("rustbrowser: could not parse the command line");
+        eprintln!("ferro: could not parse the command line");
         return ExitCode::FAILURE;
     };
 
@@ -179,7 +179,7 @@ fn profile_dir() -> String {
             std::env::var("HOME").unwrap_or_else(|_| ".".into())
         )
     });
-    format!("{base}/rustbrowser-spike")
+    format!("{base}/ferro")
 }
 
 /// `data:` URL for the static sidebar: percent-encode everything but unreserved characters.
@@ -349,23 +349,15 @@ impl Shell {
     }
 
     fn update_title(&self) {
-        let tabs: Vec<_> = self.browser.tabs().tabs().collect();
-        let count = |s: TabState| tabs.iter().filter(|t| t.state == s).count();
-        let live = count(TabState::Active) + count(TabState::Hidden);
-        let asleep = count(TabState::Discarded) + count(TabState::Unloaded);
         let title = self
             .active()
             .and_then(|id| self.browser.tabs().tab(id).ok())
             .map_or("", |t| t.title.as_str());
-        let memory = self.last_memory.map_or_else(
-            || "measuring…".to_owned(),
-            |b| format!("{:.2} GB", b as f64 / (1u64 << 30) as f64),
-        );
-        let text = format!(
-            "{title} — {} tabs: {live} live, {} frozen, {asleep} asleep · {memory}",
-            tabs.len(),
-            count(TabState::Frozen)
-        );
+        let text = if title.is_empty() {
+            "Ferro".to_owned()
+        } else {
+            format!("{title} — Ferro")
+        };
         self.window.set_title(Some(&CefString::from(text.as_str())));
     }
 

@@ -1,9 +1,9 @@
-{"v":3,"createdOnFiles":{"v":1,"at":"2026-12-11T12:00:00Z"},"title":"RustBrowser UI concept","launch":{"view":"canvas"},"pages":[],
+{"v":3,"createdOnFiles":{"v":1,"at":"2026-12-11T12:00:00Z"},"title":"Ferro UI concept","launch":{"view":"canvas"},"pages":[],
 "boards":{
 "Main.dc.html":{"x":0,"y":0,"w":1440,"h":900,"title":"Main window — vertical tabs, light","expand":"fill"},
 "CommandBar.dc.html":{"x":1520,"y":0,"w":1440,"h":900,"title":"Command bar — dark","expand":"fill","is_interactive":true},
 "Compact.dc.html":{"x":3040,"y":0,"w":1440,"h":900,"title":"Horizontal tabs + memory panel","expand":"fill"}},
 "order":["Main.dc.html","CommandBar.dc.html","Compact.dc.html"],
-"notes":{"title":{"x":0,"y":-300,"text":"RustBrowser — UI concept","kind":"title1","maxW":4480},
+"notes":{"title":{"x":0,"y":-300,"text":"Ferro — UI concept","kind":"title1","maxW":4480},
 "n1":{"x":0,"y":-170,"text":"Original design inspired by Dia's calm, sidebar-first feel. Our differentiators show up as UI: tab sleep states (live / frozen / sleeping), the memory meter, and per-site shields.","w":560,"size":"m"}},
 "designSystems":[]}
