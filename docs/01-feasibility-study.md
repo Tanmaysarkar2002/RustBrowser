@@ -215,8 +215,8 @@ Legend: **R** = pure Rust logic · **CEF** = public CEF API · **CDP** = DevTool
 | Feature | Mechanism | Notes |
 |---|---|---|
 | Tab model, activity tracking, scoring | R | Pure, deterministic, unit-testable with simulated time |
-| Background tab suspension (freeze) | CDP `Page.setWebLifecycleState` **[verify]** + R policy | Process stays alive; CPU → ~0 |
-| Memory reclaim on frozen tabs | CDP `Memory.forciblyPurgeJavaScriptMemory`, `Memory.simulatePressureNotification` **[verify]** | Measure the actual reclaim per site in spike S2 |
+| Background tab suspension (freeze) | CDP `Page.setWebLifecycleState` (verified in S2) + R policy | Process stays alive; timers stop; memory stays (S2) |
+| Memory reclaim on frozen tabs | CDP `HeapProfiler.collectGarbage` before the freeze | S2: reclaims only collectable garbage. **Not** `Memory.forciblyPurgeJavaScriptMemory`, which leaves the page permanently paused |
 | Memory-aware unloading (discard) | CEF close + recreate; R snapshot | Back/forward list lost → **P** to restore navigation entries |
 | Smart restoration (predictive pre-warm) | R (usage model) + CEF create | e.g. pre-restore the next tab in a group the user is cycling through |
 | Background CPU optimisation | Engine throttling (built in) + CDP `Emulation.setCPUThrottlingRate` for heavy background tabs + R policy | Never throttle tabs that are playing audio or in calls |

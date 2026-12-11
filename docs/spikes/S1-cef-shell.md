@@ -1,10 +1,10 @@
 # Spike S1 — CEF + Rust shell
 
-**Status:** code written and type-checked; **not yet run.** The environment it was written in cannot reach the CEF binary CDN (`cef-builds.spotifycdn.com`).
+**Status:** runs on Linux (Xvfb, debug build, sandbox on). Questions 1, 3, 5 and 6 are answered below; 2 and 4 are still open.
 
 ## What exists
 
-- `crates/rb-engine-cef`: `rb_engine::Engine` on CEF (`cef` crate 158.1.0, CEF 158). One `Client` per tab, so every callback knows its `TabId`. It handles title/URL changes, audio start/stop (an exemption signal), renderer termination (crash recovery), keyboard shortcuts, and network blocking in `OnBeforeResourceLoad` through `rb-privacy`. Freezing goes over CEF's in-process CDP channel (`Page.setWebLifecycleState`, then `Memory.forciblyPurgeJavaScriptMemory`).
+- `crates/rb-engine-cef`: `rb_engine::Engine` on CEF (`cef` crate 158.1.0, CEF 158). One `Client` per tab, so every callback knows its `TabId`. It handles title/URL changes, audio start/stop (an exemption signal), renderer termination (crash recovery), keyboard shortcuts, and network blocking in `OnBeforeResourceLoad` through `rb-privacy`. Freezing goes over CEF's in-process CDP channel (`HeapProfiler.collectGarbage`, then `Page.setWebLifecycleState`; the purge was dropped after S2), and every CDP result is logged.
 - `apps/rustbrowser`: one CEF Views window with a 260 px UI view (a static page for now), a fill-layout content panel holding the tab views, a 1 s tick (engine events) and a 30 s lifecycle/memory tick (PSS of the process tree, Linux PSI pressure). It is driven by command-line URLs and keyboard shortcuts until the UI bridge exists; live state shows in the window title.
 - No `unsafe` in our code. The `cef` crate wraps the C API.
 
@@ -13,7 +13,22 @@
 - `cargo check` / `clippy` with `--features dox` pass on Linux, macOS and Windows targets, against the real 158 bindings.
 - The pure parts (shortcut mapping, data-URL encoding) have passing unit tests.
 
-## Not verified — run these first on a machine with CEF
+## Answers from running it (2026-12-11)
+
+1. **Tab switching works.** One visible `BrowserView` in the fill-layout panel, the rest hidden. Hiding a view does fire `visibilitychange` → `hidden` in the page.
+3. **Freeze and resume work on hidden views.** `freeze`/`resume` are delivered and timers stop and restart. The purge broke resume; see [S2](S2-lifecycle.md).
+5. **Shutdown now works**, after three bugs found by running it:
+   - a panicking `RefCell` borrow in `can_close` that aborted the process;
+   - tab closes being forwarded to the window;
+   - a window that never closed, because Views-hosted browsers only die with their window.
+   The shell now retries `Window::close` from its tick until every browser's `try_close_browser` reports ready. During shutdown, `do_close` returns 0.
+6. **The Linux sandbox starts** with unprivileged user namespaces, running as a non-root user. Chromium refuses to run as root with the sandbox on, and we do not turn it off.
+
+Also found:
+- CEF needs an `$ORIGIN` rpath (`apps/rustbrowser/build.rs`) to find `libcef.so`.
+- Without extra switches CEF phones home (see the privacy note in S2).
+
+## Original run instructions
 
 ```sh
 cargo run -p export-cef-dir -- --force $HOME/.local/share/cef   # from the cef-rs repo, or let the build download it

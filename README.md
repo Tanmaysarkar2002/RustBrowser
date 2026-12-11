@@ -51,6 +51,6 @@ cargo run -p rustbrowser -- --urls=https://example.com,https://en.wikipedia.org 
 
 - [Phase 1 feasibility study](docs/01-feasibility-study.md)
 - [Architecture Decision Records](docs/adr/README.md)
-- Spikes: [S1 CEF shell](docs/spikes/S1-cef-shell.md) · [S3 privacy hook](docs/spikes/S3-privacy-hook.md)
+- Spikes: [S1 CEF shell](docs/spikes/S1-cef-shell.md) · [S2 lifecycle memory](docs/spikes/S2-lifecycle.md) · [S3 privacy hook](docs/spikes/S3-privacy-hook.md)
 
 Reference browsers (Dia, Firefox, Brave, Chrome) are behavioural references only. No code, names or branding are copied.

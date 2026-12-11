@@ -23,6 +23,7 @@ use rb_core::TabId;
 use rb_engine::{Command, Engine, EngineError, EngineEvent, RendererGoneReason};
 use rb_privacy::{Decision, PrivacyEngine, ResourceType as Rt};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tracing::{debug, warn};
 
@@ -49,6 +50,11 @@ pub struct Shared {
     privacy: Option<Arc<PrivacyEngine>>,
     /// Called on the UI thread when the user presses a browser shortcut.
     on_shortcut: fn(Shortcut),
+    /// Browsers created and not yet closed (tabs and UI). Window shutdown waits
+    /// for zero: CEF may still return a host for a browser that is closing.
+    live: AtomicUsize,
+    /// Set by `try_close_all`: from then on `do_close` lets CEF close the window.
+    shutting_down: AtomicBool,
 }
 
 impl std::fmt::Debug for Shared {
@@ -65,7 +71,14 @@ impl Shared {
             events: Mutex::new(Vec::new()),
             privacy,
             on_shortcut,
+            live: AtomicUsize::new(0),
+            shutting_down: AtomicBool::new(false),
         })
+    }
+
+    /// Browsers that exist right now, tabs and UI alike.
+    pub fn live_browsers(&self) -> usize {
+        self.live.load(Ordering::Acquire)
     }
 
     fn push(&self, event: EngineEvent) {
@@ -101,6 +114,8 @@ pub struct CefEngine {
     shared: Arc<Shared>,
     style: ContentStyle,
     devtools_message_id: i32,
+    /// Per-tab CDP result observers; dropping a registration unregisters it.
+    cdp_observers: HashMap<TabId, Registration>,
 }
 
 impl std::fmt::Debug for CefEngine {
@@ -121,6 +136,7 @@ impl CefEngine {
             shared,
             style,
             devtools_message_id: 0,
+            cdp_observers: HashMap::new(),
         }
     }
 
@@ -145,6 +161,12 @@ impl CefEngine {
         params: &[(&str, &str)],
     ) -> Result<(), EngineError> {
         let host = self.host(tab)?;
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.cdp_observers.entry(tab) {
+            let mut observer = CdpLog::new(tab);
+            if let Some(registration) = host.add_dev_tools_message_observer(Some(&mut observer)) {
+                slot.insert(registration);
+            }
+        }
         let mut dict = dictionary_value_create()
             .ok_or_else(|| EngineError::Failed(tab, "dictionary_value_create".into()))?;
         for (k, v) in params {
@@ -162,11 +184,13 @@ impl CefEngine {
         Ok(())
     }
 
-    /// Ask every tab's browser to close, for window shutdown. Returns true
-    /// once all of them can close immediately; CEF retries the window close
-    /// after pending browsers finish closing.
+    /// Ask every tab's browser to close, for window shutdown. True once all of
+    /// them are ready (beforeunload done, `do_close` called). A Views-hosted
+    /// browser is only destroyed with its view or window, so the caller closes
+    /// the window at that point rather than waiting for `live_browsers() == 0`.
     pub fn try_close_all(&self) -> bool {
         // Ask every browser, not just until the first refusal: each must start closing.
+        self.shared.shutting_down.store(true, Ordering::Release);
         let mut all = true;
         for host in self
             .views
@@ -178,12 +202,18 @@ impl CefEngine {
         all
     }
 
+    /// Browsers (tabs and UI) not yet closed.
+    pub fn live_browsers(&self) -> usize {
+        self.shared.live_browsers()
+    }
+
     pub fn view_count(&self) -> usize {
         self.views.len()
     }
 
     fn remove_view(&mut self, tab: TabId) -> Result<(), EngineError> {
         let bv = self.views.remove(&tab).ok_or(EngineError::NoView(tab))?;
+        self.cdp_observers.remove(&tab);
         if let Some(host) = bv.browser().and_then(|b| b.host()) {
             // Force: skip beforeunload. The planner never discards tabs that registered one.
             host.close_browser(1);
@@ -241,12 +271,14 @@ impl Engine for CefEngine {
                 }
             }
             Command::Freeze { tab } => {
-                // [verify] S2: effect and memory reclaimed per site; whether the
-                // page must be hidden first (it always is when the planner asks).
-                self.cdp(tab, "Page.setWebLifecycleState", &[("state", "frozen")])?;
-                if let Err(e) = self.cdp(tab, "Memory.forciblyPurgeJavaScriptMemory", &[]) {
-                    debug!(%tab, error = %e, "purge after freeze failed");
+                // Collect garbage while the page can still run, then freeze.
+                // Not Memory.forciblyPurgeJavaScriptMemory: spike S2 found it
+                // simulates an OOM intervention and leaves the page paused for
+                // good (no resume event, timers dead even once visible again).
+                if let Err(e) = self.cdp(tab, "HeapProfiler.collectGarbage", &[]) {
+                    debug!(%tab, error = %e, "GC before freeze failed");
                 }
+                self.cdp(tab, "Page.setWebLifecycleState", &[("state", "frozen")])?;
             }
             Command::Resume { tab } => {
                 self.cdp(tab, "Page.setWebLifecycleState", &[("state", "active")])?
@@ -268,6 +300,30 @@ impl Engine for CefEngine {
 // CEF handlers. One client per tab, so every callback knows its TabId without
 // a browser-id lookup table.
 // ---------------------------------------------------------------------------
+
+// CDP commands are fire-and-forget; failures only show up here.
+wrap_dev_tools_message_observer! {
+    struct CdpLog {
+        tab: TabId,
+    }
+
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(
+            &self,
+            _browser: Option<&mut Browser>,
+            message_id: i32,
+            success: i32,
+            result: Option<&[u8]>,
+        ) {
+            let text = result.map(String::from_utf8_lossy).unwrap_or_default();
+            if success == 0 {
+                warn!(tab = %self.tab, message_id, result = %text, "CDP method failed");
+            } else {
+                debug!(tab = %self.tab, message_id, result = %text, "CDP method ok");
+            }
+        }
+    }
+}
 
 wrap_browser_view_delegate! {
     struct ContentViewDelegate {
@@ -320,11 +376,54 @@ wrap_life_span_handler! {
 
     impl LifeSpanHandler {
         fn on_after_created(&self, _browser: Option<&mut Browser>) {
+            self.shared.live.fetch_add(1, Ordering::AcqRel);
             self.shared.push(EngineEvent::ViewCreated { tab: self.tab });
         }
 
+        // A tab's browser closing (discard, close) must not close the window:
+        // returning 0 sends the close on to the top-level window (spike S1 hit
+        // this as a re-entrant can_close during discard). During shutdown we
+        // want exactly that, and only then does try_close_browser report ready.
+        fn do_close(&self, _browser: Option<&mut Browser>) -> i32 {
+            i32::from(!self.shared.shutting_down.load(Ordering::Acquire))
+        }
+
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            self.shared.live.fetch_sub(1, Ordering::AcqRel);
             self.shared.push(EngineEvent::ViewClosed { tab: self.tab });
+        }
+    }
+}
+
+/// Client for the browser UI (sidebar) view: only counts it in `live`.
+pub fn ui_client(shared: Arc<Shared>) -> Client {
+    UiClient::new(shared)
+}
+
+wrap_client! {
+    struct UiClient {
+        shared: Arc<Shared>,
+    }
+
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(UiLifeSpan::new(self.shared.clone()))
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct UiLifeSpan {
+        shared: Arc<Shared>,
+    }
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, _browser: Option<&mut Browser>) {
+            self.shared.live.fetch_add(1, Ordering::AcqRel);
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            self.shared.live.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }

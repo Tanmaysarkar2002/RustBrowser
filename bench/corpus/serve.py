@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Local, deterministic test pages for the lifecycle (S2) and privacy (S3) spikes.
+
+Every page reports page-lifecycle events (visibility, freeze, resume) and
+how many 1-second timer ticks ran while it was hidden, by POSTing to /log.
+The server appends one JSON object per line to the log file and prints
+every request path, so tests can tell which requests were never sent
+(blocked in the browser) from those that arrived.
+
+Pages are synthetic stand-ins for kinds of real sites (light article,
+DOM-heavy, JS-heap-heavy, garbage-heavy, image-heavy, busy timers, form).
+Real-site numbers need a machine with open web access.
+
+usage: serve.py [--port 8765] [--log requests.jsonl]
+"""
+import argparse
+import json
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+REPORTER = """
+<script>
+(() => {
+  const page = location.pathname;
+  let ticks = 0, hiddenAt = null, ticksAtHide = 0;
+  // Heartbeat while hidden: its gaps in the log show exactly when the page
+  // was frozen (no timers run), independent of freeze/resume event delivery.
+  setInterval(() => { ticks++; if (document.hidden && ticks % 2 === 0) send('heartbeat'); }, 1000);
+  const send = (event, extra) => navigator.sendBeacon('/log',
+      JSON.stringify(Object.assign({page, event, t: Date.now(), ticks}, extra || {})));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); ticksAtHide = ticks; }
+    send('visibility-' + document.visibilityState,
+         hiddenAt && document.visibilityState === 'visible'
+           ? {hiddenMs: Date.now() - hiddenAt, ticksWhileHidden: ticks - ticksAtHide} : {});
+  });
+  document.addEventListener('freeze', () => send('freeze'));
+  document.addEventListener('resume', () => send('resume'));
+  addEventListener('load', () => send('load', {wasDiscarded: !!document.wasDiscarded}));
+})();
+</script>
+"""
+
+def page(title, body, script=""):
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{title}</title>
+<style>body{{font:16px/1.6 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#222}}</style>
+{REPORTER}</head><body><h1>{title}</h1>{body}<script>{script}</script></body></html>"""
+
+LOREM = "<p>" + ("Ownership gives each value a single owner; borrowing lends access without moving it. " * 12) + "</p>"
+
+PAGES = {
+    "/": page("Corpus index", "<ul>" + "".join(
+        f'<li><a href="{p}">{p}</a></li>' for p in
+        ["/article.html", "/dom-heavy.html", "/js-heap.html", "/js-garbage.html",
+         "/images.html", "/busy.html", "/form.html", "/ads.html"]) + "</ul>"),
+    "/article.html": page("Light article", LOREM * 40),
+    "/dom-heavy.html": page("DOM-heavy page", "<div id=root></div>", """
+const root = document.getElementById('root');
+const frag = document.createDocumentFragment();
+for (let i = 0; i < 40000; i++) {
+  const d = document.createElement('div');
+  d.className = 'row r' + (i % 7);
+  d.textContent = 'Row ' + i + ' of a long virtualised-in-theory list';
+  frag.appendChild(d);
+}
+root.appendChild(frag);"""),
+    "/js-heap.html": page("JS-heap-heavy app", "<p id=s>allocating…</p>", """
+// Retained state, like a big single-page app's in-memory store (~150 MB).
+window.store = [];
+for (let i = 0; i < 300; i++) {
+  window.store.push(Array.from({length: 12500}, (_, j) => ({id: i * 12500 + j, v: j * 1.5})));
+}
+document.getElementById('s').textContent = 'retained ' + window.store.length * 12500 + ' objects';"""),
+    "/js-garbage.html": page("Garbage-heavy page", "<p id=s>churning…</p>", """
+// Allocates and drops data, leaving garbage a GC/purge can reclaim.
+let keep = null;
+for (let round = 0; round < 40; round++) {
+  const tmp = Array.from({length: 250000}, (_, j) => ({j, s: 'x' + j}));
+  keep = tmp.length;
+}
+document.getElementById('s').textContent = 'churned, kept ' + keep;"""),
+    "/images.html": page("Image-heavy page", "<div id=g></div>", """
+// Large decoded bitmaps (canvas backing stores), like a photo gallery.
+const g = document.getElementById('g');
+for (let i = 0; i < 12; i++) {
+  const c = document.createElement('canvas');
+  c.width = 1600; c.height = 1200; c.style.width = '100%';
+  const x = c.getContext('2d');
+  for (let k = 0; k < 400; k++) {
+    x.fillStyle = `hsl(${(k * 37 + i * 11) % 360} 70% 50%)`;
+    x.fillRect((k * 53) % 1600, (k * 97) % 1200, 120, 90);
+  }
+  g.appendChild(c);
+}"""),
+    "/busy.html": page("Busy page (timers)", "<p id=s>0</p>", """
+// A page that keeps the CPU busy with timers, like a live dashboard.
+let n = 0;
+setInterval(() => { let a = 0; for (let i = 0; i < 2e6; i++) a += Math.sqrt(i); n++; document.getElementById('s').textContent = n; }, 50);"""),
+    "/form.html": page("Form with unsaved work",
+        '<label>Title <input id=t name=title></label><br><label>Notes<br>'
+        '<textarea id=n name=notes rows=8 cols=60></textarea></label>'),
+    "/ads.html": page("Ads and trackers test",
+        '<p>Each resource below matches EasyList/EasyPrivacy. The server log shows which arrived.</p>'
+        '<img src="http://localhost:{port}/ads/banners/banner1.png" width=10 height=10>'
+        '<img src="/ok/photo.png" width=10 height=10>'
+        '<link rel=prefetch href="http://localhost:{port}/collect?r=prefetch">'
+        '<script src="http://localhost:{port}/pagead/conversion.js"></script>'
+        '<script src="http://localhost:{port}/beacon.js"></script>'
+        '<script src="/ok/app.js"></script>', """
+fetch('http://localhost:PORT/collect?data=fetch').catch(() => {});
+navigator.sendBeacon('http://localhost:PORT/collect?eid=beacon', 'x');
+try { new WebSocket('ws://localhost:PORT/collect?d=websocket'); } catch (e) {}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});"""),
+}
+
+SW = b"""self.addEventListener('install', e => self.skipWaiting());
+self.addEventListener('activate', e => {
+  e.waitUntil(self.clients.claim().then(() => fetch('http://localhost:PORT/collect?k=serviceworker').catch(() => {})));
+});"""
+
+class Handler(BaseHTTPRequestHandler):
+    log_file = None
+    port = 8765
+
+    def _send(self, code, body, ctype):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _record(self, **entry):
+        entry.setdefault("t", time.time())
+        line = json.dumps(entry)
+        print(line, flush=True)
+        if self.log_file:
+            with open(self.log_file, "a") as f:
+                f.write(line + "\n")
+
+    def do_GET(self):
+        self._record(kind="request", host=self.headers.get("Host"), path=self.path)
+        path = self.path.split("?")[0]
+        if path in PAGES:
+            body = PAGES[path].replace("{port}", str(self.port)).replace("PORT", str(self.port))
+            self._send(200, body.encode(), "text/html; charset=utf-8")
+        elif path == "/sw.js":
+            self._send(200, SW.replace(b"PORT", str(self.port).encode()), "text/javascript")
+        elif path.endswith(".js"):
+            self._send(200, b"/* test script */", "text/javascript")
+        elif path.endswith(".png"):
+            self._send(200, b"", "image/png")
+        else:
+            self._send(204, b"", "text/plain")
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length)
+        if self.path == "/log":
+            try:
+                self._record(kind="lifecycle", **json.loads(raw))
+            except (ValueError, TypeError):
+                self._record(kind="bad-log", body=raw[:200].decode(errors="replace"))
+        else:
+            self._record(kind="request", method="POST", host=self.headers.get("Host"), path=self.path)
+        self._send(204, b"", "text/plain")
+
+    def log_message(self, *args):
+        pass
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--log")
+    a = ap.parse_args()
+    Handler.port, Handler.log_file = a.port, a.log
+    print(f"corpus on http://127.0.0.1:{a.port}/", file=sys.stderr)
+    ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
+
+if __name__ == "__main__":
+    main()

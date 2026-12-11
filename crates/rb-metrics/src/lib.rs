@@ -64,6 +64,20 @@ pub fn parse_stat_ppid(text: &str) -> Option<u32> {
     after.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// CPU time (user + system) in clock ticks from `/proc/<pid>/stat`
+/// (fields 14 and 15, counted after the command name).
+pub fn parse_stat_cpu_ticks(text: &str) -> Option<u64> {
+    let after = &text[text.rfind(')')? + 1..];
+    let mut fields = after.split_whitespace();
+    // After comm: field 3 is state, so utime (14) and stime (15) are the 12th and 13th here.
+    let utime: u64 = fields.nth(11)?.parse().ok()?;
+    let stime: u64 = fields.next()?.parse().ok()?;
+    Some(utime + stime)
+}
+
+/// Linux reports /proc CPU times in USER_HZ, which is 100 on every mainstream configuration.
+pub const USER_HZ: u64 = 100;
+
 /// Thresholds for mapping Linux PSI to a pressure level.
 /// Initial guesses; to be calibrated in spike S2.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -143,6 +157,14 @@ mod linux {
         Ok(tree)
     }
 
+    pub fn tree_cpu_ticks(root: u32) -> io::Result<u64> {
+        Ok(descendants(root)?
+            .into_iter()
+            .filter_map(|pid| fs::read_to_string(format!("/proc/{pid}/stat")).ok())
+            .filter_map(|s| parse_stat_cpu_ticks(&s))
+            .sum())
+    }
+
     pub fn sample_pressure(t: PsiThresholds) -> io::Result<Pressure> {
         let text = fs::read_to_string("/proc/pressure/memory")?;
         parse_psi_memory(&text, t)
@@ -173,6 +195,19 @@ pub fn sample_tree(root: u32) -> io::Result<Vec<ProcessMemory>> {
     return Err(io::Error::new(
         io::ErrorKind::Unsupported,
         format!("memory sampling not yet implemented on this OS (pid {root})"),
+    ));
+}
+
+/// Total CPU time used so far by `root` and its descendants, in seconds.
+/// Processes that already exited are not counted, so compare deltas over
+/// windows in which the process set is stable.
+pub fn tree_cpu_seconds(root: u32) -> io::Result<f64> {
+    #[cfg(target_os = "linux")]
+    return Ok(linux::tree_cpu_ticks(root)? as f64 / USER_HZ as f64);
+    #[cfg(not(target_os = "linux"))]
+    return Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("CPU sampling not yet implemented on this OS (pid {root})"),
     ));
 }
 
@@ -227,6 +262,13 @@ Swap:                  0 kB
             parse_stat_ppid("1234 (Web Content (x)) S 99 1234 1234 0 -1"),
             Some(99)
         );
+    }
+
+    #[test]
+    fn stat_cpu_ticks() {
+        // pid (comm) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime ...
+        let stat = "42 (Web (Content)) S 1 42 42 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 9 0";
+        assert_eq!(parse_stat_cpu_ticks(stat), Some(300));
     }
 
     #[test]

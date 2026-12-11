@@ -46,7 +46,10 @@ impl Default for MockEngine {
         Self {
             views: BTreeMap::new(),
             log: Vec::new(),
-            frozen_retained_pct: 85,
+            // Spike S2 (CEF 158): freezing kept 97-104% of a page's PSS, except pages
+            // holding collectable garbage (the GC before freeze dropped one from
+            // 247 to 39 MB). 95% is a slightly generous average.
+            frozen_retained_pct: 95,
             base_bytes: 350 * 1024 * 1024,
             fail_next: false,
             events: Vec::new(),

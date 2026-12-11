@@ -1,5 +1,6 @@
 //! The CEF-backed shell (Linux). See `main.rs` for usage.
 
+use crate::scenario::Scenario;
 use cef::*;
 use rb_browser::Browser;
 use rb_core::{Millis, Pressure, TabState, WorkspaceId};
@@ -7,11 +8,11 @@ use rb_engine::{Command, Engine};
 use rb_engine_cef::{CefEngine, ContentStyle, Shared, Shortcut};
 use rb_lifecycle::{Policy, SystemInfo};
 use rb_privacy::PrivacyEngine;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 const UI_WIDTH: i32 = 260;
 const TICK_MS: i64 = 1_000;
@@ -24,6 +25,9 @@ struct Config {
     home: String,
     style: ContentStyle,
     privacy: Option<Arc<PrivacyEngine>>,
+    /// `--scenario=s2`: run a scripted measurement instead of normal browsing.
+    scenario: Option<String>,
+    scenario_out: String,
 }
 
 /// Everything the shell owns. Lives on CEF's UI thread only.
@@ -36,12 +40,20 @@ struct Shell {
     started: Instant,
     ticks: u32,
     last_memory: Option<u64>,
+    scenario: Option<Scenario>,
+    scenario_out: String,
+    /// Set inside `tick`; the window is closed once `APP` is no longer borrowed,
+    /// because CEF calls `can_close` synchronously from `Window::close`.
+    close_requested: bool,
 }
 
 thread_local! {
     // Set on the main thread before `initialize`, which is also CEF's UI thread on Linux.
     static CONFIG: RefCell<Option<Config>> = const { RefCell::new(None) };
     static APP: RefCell<Option<Shell>> = const { RefCell::new(None) };
+    /// Set once a window close has started. Browsers close asynchronously, so
+    /// `can_close` refuses until they are gone and the tick task retries.
+    static CLOSING: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn run() -> ExitCode {
@@ -110,11 +122,17 @@ fn read_config(cmd_line: &CommandLine) -> Config {
         _ => ContentStyle::Alloy,
     };
     let privacy = load_filter_lists(&switch(cmd_line, "filter-lists"));
+    let scenario = Some(switch(cmd_line, "scenario")).filter(|s| !s.is_empty());
+    let scenario_out = Some(switch(cmd_line, "scenario-out"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "scenario-report.md".into());
     Config {
         urls,
         home,
         style,
         privacy,
+        scenario,
+        scenario_out,
     }
 }
 
@@ -257,6 +275,19 @@ impl Shell {
         let now = self.now();
         self.browser.pump_events(now);
         self.ticks += 1;
+        if let Some(scenario) = self.scenario.as_mut() {
+            if !scenario.tick(&mut self.browser, self.workspace, now) {
+                let report = scenario.report();
+                println!("{report}");
+                if let Err(e) = std::fs::write(&self.scenario_out, &report) {
+                    error!(path = %self.scenario_out, error = %e, "could not write scenario report");
+                }
+                self.scenario = None;
+                self.close_requested = true;
+            }
+            self.update_title();
+            return;
+        }
         if self.ticks % PLAN_EVERY_TICKS == 0 {
             let (bytes, pressure) = sample_system();
             self.last_memory = bytes;
@@ -312,12 +343,15 @@ fn build_window(window: Window) {
 
     let layout = window.set_to_box_layout(Some(&BoxLayoutSettings {
         horizontal: 1,
+        cross_axis_alignment: AxisAlignment::STRETCH,
         ..Default::default()
     }));
 
+    let shared = Shared::new(config.privacy, on_shortcut);
+    let mut ui_client = rb_engine_cef::ui_client(shared.clone());
     let mut ui_delegate = UiViewDelegate::new();
     let Some(ui) = browser_view_create(
-        None,
+        Some(&mut ui_client),
         Some(&CefString::from(data_url(SIDEBAR_HTML).as_str())),
         Some(&BrowserSettings::default()),
         None,
@@ -343,7 +377,6 @@ fn build_window(window: Window) {
         layout.set_flex_for_view(Some(&mut content_view), 1);
     }
 
-    let shared = Shared::new(config.privacy, on_shortcut);
     let engine = CefEngine::new(content, shared, config.style);
     let mut browser = Browser::new(engine, Policy::default());
     let workspace = browser.add_workspace("Main");
@@ -356,18 +389,29 @@ fn build_window(window: Window) {
         started: Instant::now(),
         ticks: 0,
         last_memory: None,
+        scenario: None,
+        scenario_out: config.scenario_out.clone(),
+        close_requested: false,
     };
 
-    // Every URL becomes a tab, but only the first loads: the rest stay Unloaded until visited.
-    let now = app.now();
-    let ids: Vec<_> = config
-        .urls
-        .iter()
-        .filter_map(|u| app.browser.open(workspace, u, now).ok())
-        .collect();
-    if let Some(first) = ids.first() {
-        if let Err(e) = app.browser.activate(*first, now) {
-            error!(error = %e, "could not load the first tab");
+    if config.scenario.as_deref() == Some("s2") {
+        app.scenario = Scenario::s2(&config.urls);
+        info!(
+            pages = config.urls.len().saturating_sub(1),
+            "running scenario s2"
+        );
+    } else {
+        // Every URL becomes a tab, but only the first loads: the rest stay Unloaded until visited.
+        let now = app.now();
+        let ids: Vec<_> = config
+            .urls
+            .iter()
+            .filter_map(|u| app.browser.open(workspace, u, now).ok())
+            .collect();
+        if let Some(first) = ids.first() {
+            if let Err(e) = app.browser.activate(*first, now) {
+                error!(error = %e, "could not load the first tab");
+            }
         }
     }
     app.update_title();
@@ -384,8 +428,42 @@ wrap_app! {
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             Some(RbBrowserProcess::new())
         }
+
+        fn on_before_command_line_processing(&self, process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
+            // Browser process only; Chromium passes the switches on to its children.
+            let is_browser = process_type.is_none_or(|t| t.to_string().is_empty());
+            if let (true, Some(cmd)) = (is_browser, command_line) {
+                for switch in PRIVACY_SWITCHES {
+                    cmd.append_switch(Some(&CefString::from(*switch)));
+                }
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("disable-features")),
+                    Some(&CefString::from(PRIVACY_DISABLED_FEATURES)),
+                );
+            }
+        }
     }
 }
+
+/// Chromium switches that stop traffic the user did not ask for. Found by
+/// watching the network proxy log during spike S1: without them CEF contacted
+/// www.google.com, dl.google.com and gvt1.com on startup.
+const PRIVACY_SWITCHES: &[&str] = &[
+    // Component updater, variations, translate, and other background services.
+    "disable-background-networking",
+    "disable-component-update",
+    "disable-domain-reliability",
+    // No crash/metrics upload or field trials.
+    "disable-breakpad",
+    "metrics-recording-only",
+    "no-pings",
+];
+
+/// Chromium features behind further startup traffic seen in a net-log (spike
+/// S2): secure network time (clients2.google.com/time) and the omnibox AI-mode
+/// eligibility check (www.google.com/async/folae). Still open: the spellcheck
+/// dictionary download (redirector.gvt1.com) and a www.google.com preconnect.
+const PRIVACY_DISABLED_FEATURES: &str = "NetworkTimeServiceQuerying,AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimServerRequestOnIdentityChangeEnabled";
 
 wrap_browser_process_handler! {
     struct RbBrowserProcess;
@@ -418,15 +496,29 @@ wrap_window_delegate! {
 
         fn can_close(&self, _window: Option<&mut Window>) -> i32 {
             APP.with(|cell| {
-                let app = cell.borrow();
+                // Never panic across the FFI boundary: if the app is busy, refuse
+                // this close; the caller retries once the borrow has ended.
+                let Ok(app) = cell.try_borrow() else { return 0 };
+                CLOSING.set(true);
                 let Some(app) = app.as_ref() else { return 1 };
-                let ui_done = app.ui.browser().and_then(|b| b.host()).is_none_or(|h| h.try_close_browser() != 0);
-                i32::from(app.browser.engine().try_close_all() && ui_done)
+                // Repeated by the tick task until every browser is ready.
+                let tabs_ready = app.browser.engine().try_close_all();
+                let ui_ready = app
+                    .ui
+                    .browser()
+                    .and_then(|b| b.host())
+                    .is_none_or(|h| h.try_close_browser() != 0);
+                debug!(tabs_ready, ui_ready, "can_close");
+                i32::from(tabs_ready && ui_ready)
             })
         }
 
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
-            APP.with(|a| a.borrow_mut().take());
+            APP.with(|a| {
+                if let Ok(mut app) = a.try_borrow_mut() {
+                    app.take();
+                }
+            });
             quit_message_loop();
         }
     }
@@ -453,17 +545,26 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
-            let alive = APP.with(|cell| match cell.try_borrow_mut() {
+            // Returns the window to close, if any, so that `Window::close` (which
+            // calls `can_close` synchronously) runs after the borrow has ended.
+            let (alive, close) = APP.with(|cell| match cell.try_borrow_mut() {
                 Ok(mut app) => match app.as_mut() {
                     Some(app) => {
-                        app.tick();
-                        true
+                        if app.close_requested {
+                            CLOSING.set(true);
+                        } else if !CLOSING.get() {
+                            app.tick();
+                        }
+                        (true, CLOSING.get().then(|| app.window.clone()))
                     }
-                    None => false,
+                    None => (false, None),
                 },
                 // Busy (re-entered from a CEF callback): skip this tick.
-                Err(_) => true,
+                Err(_) => (true, None),
             });
+            if let Some(window) = close {
+                window.close();
+            }
             if alive {
                 schedule_tick();
             }

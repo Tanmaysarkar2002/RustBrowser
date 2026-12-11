@@ -20,6 +20,8 @@
 //! the sandbox to get there sooner (study §8.8).
 
 #[cfg(target_os = "linux")]
+mod scenario;
+#[cfg(target_os = "linux")]
 mod shell;
 
 #[cfg(target_os = "linux")]

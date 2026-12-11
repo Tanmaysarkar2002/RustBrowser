@@ -4,7 +4,7 @@
 //! occasional visit to an old tab — through the real coordinator and planner
 //! on top of the mock engine, and compares policies.
 //!
-//! The memory figures come from `MockEngine`'s model (a per-URL footprint, 85%
+//! The memory figures come from `MockEngine`'s model (a per-URL footprint, 95%
 //! kept on freeze, 0 on discard). They are useful to compare *policies* and to
 //! catch regressions, **not** as predictions of real browser memory. Real
 //! numbers come from spike S2/S6 on the CEF build.
