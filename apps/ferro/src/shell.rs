@@ -1,5 +1,6 @@
 //! The CEF-backed shell (Linux). See `main.rs` for usage.
 
+use crate::corners::{self, Corner};
 use crate::palette::{self, Action, Cmd};
 use crate::scenario::Scenario;
 use crate::ui::{self, UiCommand, UiMemory, UiState, UiTab};
@@ -31,6 +32,12 @@ const PALETTE_WIDTH: i32 = 620;
 /// Gap between the toolbar and the command bar.
 const PALETTE_TOP: i32 = 28;
 const TOOLBAR_HEIGHT: i32 = 48;
+/// The page sits in a card with rounded corners, this far from the window
+/// edges (the sidebar and toolbar have their own padding on the other sides).
+const CARD_RADIUS: i32 = 10;
+const CARD_GAP: i32 = 8;
+/// The window background around the card: `--ground` in the UI pages.
+const GROUND: u32 = 0xFFE9_E8E4;
 /// Save the session at most this often while it keeps changing.
 const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -76,6 +83,9 @@ struct Shell {
     close_requested: bool,
     session: Option<SessionFile>,
     palette: Option<Palette>,
+    /// Masks that round the cards' corners, in `Corner::ALL` order: four for
+    /// the page, then four for docked DevTools.
+    corners: Vec<OverlayController>,
 }
 
 /// The command bar: a UI view in a window overlay, hidden until Ctrl+K.
@@ -371,6 +381,21 @@ impl Shell {
         }
     }
 
+    /// Move the corner masks onto the cards' corners.
+    fn place_corners(&self) {
+        let page = Some(self.page_rect());
+        let dock = self
+            .browser
+            .engine()
+            .dock_rect_in_screen()
+            .map(|r| self.screen_to_window(r));
+        let cards = [page, dock];
+        let masks = self.corners.chunks(Corner::ALL.len());
+        for (card, overlays) in cards.into_iter().zip(masks) {
+            place_card_corners(overlays, card);
+        }
+    }
+
     /// Where the command bar goes: centred over the page (not over docked
     /// DevTools), near its top.
     fn palette_rect(&self, height: i32) -> Rect {
@@ -387,12 +412,15 @@ impl Shell {
 
     /// The tab content (without docked DevTools), in window coordinates.
     fn page_rect(&self) -> Rect {
-        let page = self.browser.engine().content_rect_in_screen();
+        self.screen_to_window(self.browser.engine().content_rect_in_screen())
+    }
+
+    fn screen_to_window(&self, r: Rect) -> Rect {
         let window = View::from(&self.window).bounds_in_screen();
         Rect {
-            x: page.x - window.x,
-            y: page.y - window.y,
-            ..page
+            x: r.x - window.x,
+            y: r.y - window.y,
+            ..r
         }
     }
 
@@ -956,6 +984,120 @@ fn schedule_tick() {
     post_delayed_task(ThreadId::UI, Some(&mut task), TICK_MS);
 }
 
+/// Put four corner masks on the corners of `card` (window coordinates), or
+/// hide them when there is no card or it is too small.
+fn place_card_corners(overlays: &[OverlayController], card: Option<Rect>) {
+    let card = card.filter(|c| c.width >= 2 * CARD_RADIUS && c.height >= 2 * CARD_RADIUS);
+    for (overlay, corner) in overlays.iter().zip(Corner::ALL) {
+        let Some(card) = &card else {
+            overlay.set_visible(0);
+            continue;
+        };
+        let right = card.x + card.width - CARD_RADIUS;
+        let bottom = card.y + card.height - CARD_RADIUS;
+        let (x, y) = match corner {
+            Corner::TopLeft => (card.x, card.y),
+            Corner::TopRight => (right, card.y),
+            Corner::BottomLeft => (card.x, bottom),
+            Corner::BottomRight => (right, bottom),
+        };
+        overlay.set_bounds(Some(&Rect {
+            x,
+            y,
+            width: CARD_RADIUS,
+            height: CARD_RADIUS,
+        }));
+        overlay.set_visible(1);
+    }
+}
+
+/// A panel painted in one colour. CEF resets a view's background colour when
+/// its theme changes (which also happens when it joins a window or an
+/// overlay), so the colour is applied from `on_theme_changed`.
+fn solid_panel(color: u32, size: Size, on_layout: Option<fn()>) -> Option<Panel> {
+    let mut delegate = SolidPanel::new(color, size.width, size.height, on_layout);
+    let panel = panel_create(Some(&mut delegate))?;
+    View::from(&panel).set_background_color(color);
+    Some(panel)
+}
+
+/// The corner masks of the page and DevTools cards (hidden until placed). Each is a
+/// translucent overlay holding one panel per run of `corners::mask`. They
+/// are created before the command bar, so the bar stays above them.
+fn create_corners(window: &Window) -> Vec<OverlayController> {
+    let size = Size {
+        width: CARD_RADIUS,
+        height: CARD_RADIUS,
+    };
+    let rgb = GROUND & 0x00FF_FFFF;
+    let mut overlays = Vec::new();
+    // Four for the page card, four for the DevTools card.
+    for corner in Corner::ALL.into_iter().chain(Corner::ALL) {
+        let Some(mask) = solid_panel(0, size.clone(), None) else {
+            continue;
+        };
+        // Panels lay their children out (they have no absolute positioning):
+        // a column of one-pixel rows, each a line of runs and clear gaps.
+        mask.set_to_box_layout(Some(&BoxLayoutSettings {
+            horizontal: 0,
+            cross_axis_alignment: AxisAlignment::STRETCH,
+            ..Default::default()
+        }));
+        let runs = corners::mask(CARD_RADIUS, corner);
+        for y in 0..CARD_RADIUS {
+            let row_size = Size {
+                width: CARD_RADIUS,
+                height: 1,
+            };
+            let Some(row) = solid_panel(0, row_size, None) else {
+                continue;
+            };
+            row.set_to_box_layout(Some(&BoxLayoutSettings {
+                horizontal: 1,
+                cross_axis_alignment: AxisAlignment::STRETCH,
+                ..Default::default()
+            }));
+            let mut x = 0;
+            let add = |color: u32, width: i32| {
+                let piece_size = Size { width, height: 1 };
+                if let Some(piece) = solid_panel(color, piece_size, None) {
+                    row.add_child_view(Some(&mut View::from(&piece)));
+                }
+            };
+            for run in runs.iter().filter(|r| r.y == y) {
+                if run.x > x {
+                    add(0, run.x - x);
+                }
+                add((u32::from(run.alpha) << 24) | rgb, run.width);
+                x = run.x + run.width;
+            }
+            if x < CARD_RADIUS {
+                add(0, CARD_RADIUS - x);
+            }
+            mask.add_child_view(Some(&mut View::from(&row)));
+        }
+        let mut view = View::from(&mask);
+        if let Some(overlay) = window.add_overlay_view(Some(&mut view), DockingMode::CUSTOM, 0) {
+            overlays.push(overlay);
+        }
+    }
+    overlays
+}
+
+thread_local! {
+    /// A `CornersTask` is posted and has not run yet.
+    static CORNERS_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The page's bounds changed (window resized, DevTools docked or closed):
+/// move the corner masks once the layout has settled.
+fn on_page_layout() {
+    if !CORNERS_PENDING.with(|p| p.replace(true)) {
+        let mut task = CornersTask::new();
+        post_task(ThreadId::UI, Some(&mut task));
+    }
+}
+
 /// The command bar's view, in a window overlay (hidden until opened).
 fn create_palette(shared: &Arc<Shared>, window: &Window) -> Option<Palette> {
     // A windowed CEF view cannot be transparent (only off-screen rendering
@@ -1050,19 +1192,29 @@ fn build_window(window: Window) {
     column.add_child_view(Some(&mut toolbar_view));
 
     // Body: the tab content, and the DevTools dock on its right.
-    let Some(body) = panel_create(None) else {
+    // The page and the dock are cards on the window background.
+    let Some(body) = solid_panel(GROUND, Size::default(), None) else {
         error!("could not create the body panel");
         return;
     };
     let body_layout = body.set_to_box_layout(Some(&BoxLayoutSettings {
         horizontal: 1,
         cross_axis_alignment: AxisAlignment::STRETCH,
+        inside_border_insets: Insets {
+            top: 0,
+            left: 0,
+            bottom: CARD_GAP,
+            right: CARD_GAP,
+        },
+        between_child_spacing: CARD_GAP,
         ..Default::default()
     }));
     let mut body_view = View::from(&body);
     column.add_child_view(Some(&mut body_view));
 
-    let (Some(content), Some(dock)) = (panel_create(None), panel_create(None)) else {
+    let content = solid_panel(0xFFFF_FFFF, Size::default(), Some(on_page_layout));
+    let dock = solid_panel(0xFFFF_FFFF, Size::default(), Some(on_page_layout));
+    let (Some(content), Some(dock)) = (content, dock) else {
         error!("could not create the content panels");
         return;
     };
@@ -1086,6 +1238,7 @@ fn build_window(window: Window) {
         layout.set_flex_for_view(Some(&mut body_view), 1);
     }
 
+    let corners = create_corners(&window);
     let palette = create_palette(&shared, &window);
     let engine = CefEngine::new(content, dock, shared, config.style);
     let mut browser = Browser::new(engine, config.policy.clone());
@@ -1109,6 +1262,7 @@ fn build_window(window: Window) {
         scenario_out: config.scenario_out.clone(),
         close_requested: false,
         palette,
+        corners,
         session: config.session.clone().map(|path| SessionFile {
             path,
             last: RefCell::new(String::new()),
@@ -1281,6 +1435,52 @@ wrap_browser_view_delegate! {
     impl BrowserViewDelegate {
         fn browser_runtime_style(&self) -> RuntimeStyle {
             RuntimeStyle::ALLOY
+        }
+    }
+}
+
+wrap_panel_delegate! {
+    struct SolidPanel {
+        color: u32,
+        width: i32,
+        height: i32,
+        on_layout: Option<fn()>,
+    }
+
+    impl ViewDelegate {
+        fn preferred_size(&self, _view: Option<&mut View>) -> Size {
+            Size { width: self.width, height: self.height }
+        }
+
+        fn on_theme_changed(&self, view: Option<&mut View>) {
+            if let Some(view) = view {
+                view.set_background_color(self.color);
+            }
+        }
+
+        fn on_layout_changed(&self, _view: Option<&mut View>, _bounds: Option<&Rect>) {
+            if let Some(on_layout) = self.on_layout {
+                on_layout();
+            }
+        }
+    }
+
+    impl PanelDelegate {}
+}
+
+wrap_task! {
+    struct CornersTask;
+
+    impl Task {
+        fn execute(&self) {
+            CORNERS_PENDING.with(|p| p.set(false));
+            APP.with(|cell| {
+                if let Ok(app) = cell.try_borrow() {
+                    if let Some(app) = app.as_ref() {
+                        app.place_corners();
+                    }
+                }
+            });
         }
     }
 }

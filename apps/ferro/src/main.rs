@@ -21,6 +21,8 @@
 //! the sandbox to get there sooner (study §8.8).
 
 #[cfg(target_os = "linux")]
+mod corners;
+#[cfg(target_os = "linux")]
 mod palette;
 #[cfg(target_os = "linux")]
 mod scenario;

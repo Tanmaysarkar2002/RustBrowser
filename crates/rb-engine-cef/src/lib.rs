@@ -457,6 +457,12 @@ impl CefEngine {
         View::from(&self.content).bounds_in_screen()
     }
 
+    /// Where docked DevTools are, in screen coordinates; `None` when hidden.
+    pub fn dock_rect_in_screen(&self) -> Option<Rect> {
+        let dock = View::from(&self.dock);
+        (dock.is_visible() != 0).then(|| dock.bounds_in_screen())
+    }
+
     /// Ask for a JPEG of what `tab` shows. Returns an id for `take_screenshot`.
     pub fn capture_screenshot(&mut self, tab: TabId) -> Result<i32, EngineError> {
         let params = serde_json::json!({ "format": "jpeg", "quality": 80, "fromSurface": true });
