@@ -1,0 +1,12 @@
+# Architecture Decision Records
+
+Each ADR records one decision, the alternatives considered, and its consequences. Status values: **Proposed** → **Accepted** / **Rejected** → **Superseded by NNNN**.
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-rendering-engine.md) | Rendering engine: Chromium via CEF, staged integration | Proposed (pending spikes S1, S7) |
+| [0002](0002-rust-responsibility-boundary.md) | Rust owns policy and the browser layer; the engine owns mechanisms | Proposed |
+| [0003](0003-ui-technology.md) | UI technology: decided by measured spike | Proposed (pending spike S4) |
+| [0004](0004-freeze-before-discard.md) | Tab lifecycle: freeze-first, guarded discard | Proposed (pending spike S2) |
+
+Background and evidence: [Phase 1 feasibility study](../01-feasibility-study.md).
