@@ -149,9 +149,12 @@ impl TabStore {
             .workspaces
             .get_mut(&workspace)
             .ok_or(TabError::UnknownWorkspace(workspace))?;
+        let pinned = ws.order.iter().filter(|t| self.tabs[*t].pinned).count();
+        // New tabs are never pinned, so they never go inside the pinned block.
         let pos = after
             .and_then(|a| ws.order.iter().position(|t| *t == a))
-            .map_or(ws.order.len(), |p| p + 1);
+            .map_or(ws.order.len(), |p| p + 1)
+            .max(pinned);
         ws.order.insert(pos, id);
         let url = url.into();
         self.tabs.insert(
@@ -240,6 +243,26 @@ impl TabStore {
             .expect("tab references a live workspace");
         ws.order.retain(|t| *t != id);
         ws.order.insert(index.min(ws.order.len()), id);
+        Ok(())
+    }
+
+    /// Pin or unpin a tab. Pinned tabs come first in their workspace: pinning
+    /// moves the tab to the end of the pinned block, unpinning to the start of
+    /// the rest.
+    pub fn set_pinned(&mut self, id: TabId, pinned: bool) -> Result<(), TabError> {
+        let t = self.tab_mut(id)?;
+        if t.pinned == pinned {
+            return Ok(());
+        }
+        t.pinned = pinned;
+        let workspace = t.workspace;
+        let ws = self
+            .workspaces
+            .get_mut(&workspace)
+            .expect("tab references a live workspace");
+        ws.order.retain(|t| *t != id);
+        let others_pinned = ws.order.iter().filter(|t| self.tabs[*t].pinned).count();
+        ws.order.insert(others_pinned, id);
         Ok(())
     }
 
@@ -356,6 +379,24 @@ mod tests {
         assert_eq!(s.close(b).unwrap().1, Some(c));
         s.activate(c, Millis(2)).unwrap();
         assert_eq!(s.close(c).unwrap().1, Some(a));
+    }
+
+    #[test]
+    fn pinned_tabs_lead_and_new_tabs_stay_out_of_them() {
+        let (mut s, ws) = store();
+        let a = s.open(ws, "a", None, Millis::ZERO).unwrap();
+        let b = s.open(ws, "b", None, Millis::ZERO).unwrap();
+        let c = s.open(ws, "c", None, Millis::ZERO).unwrap();
+        let order = |s: &TabStore| s.tabs_in(ws).unwrap().map(|t| t.id).collect::<Vec<_>>();
+        s.set_pinned(c, true).unwrap();
+        s.set_pinned(b, true).unwrap();
+        assert_eq!(order(&s), vec![c, b, a]);
+        // Opening "after" a pinned tab lands after the pinned block.
+        let d = s.open(ws, "d", Some(c), Millis::ZERO).unwrap();
+        assert_eq!(order(&s), vec![c, b, d, a]);
+        s.set_pinned(c, false).unwrap();
+        assert_eq!(order(&s), vec![b, c, d, a]);
+        assert!(!s.tab(c).unwrap().pinned);
     }
 
     #[test]

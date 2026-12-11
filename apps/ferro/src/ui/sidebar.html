@@ -48,6 +48,23 @@
   .new-tab:hover { background: rgba(255,255,255,.55); color: var(--ink); }
   .empty { padding: 6px 8px; color: var(--ink-2); }
 
+  .pinned { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; flex: none; }
+  .pinned:empty { display: none; }
+  .pin { position: relative; height: 40px; border-radius: 10px; background: rgba(255,255,255,.5); display: flex; align-items: center; justify-content: center; cursor: default; }
+  .pin:hover { background: rgba(255,255,255,.85); }
+  .pin.active { background: var(--surface); box-shadow: 0 1px 2px rgba(0,0,0,.08), inset 0 0 0 1.5px var(--accent); }
+  .pin .fav { width: 20px; height: 20px; font-size: 11px; }
+  .pin.sleeping .fav, .pin.unloaded .fav, .pin.frozen .fav { opacity: .55; }
+  .pin .badge { position: absolute; right: 3px; top: 3px; display: flex; }
+
+  .menu { position: fixed; z-index: 10; min-width: 176px; padding: 4px; border-radius: 10px; background: var(--surface);
+    box-shadow: 0 8px 28px rgba(0,0,0,.16), 0 0 0 1px rgba(0,0,0,.06); }
+  .menu[hidden] { display: none; }
+  .menu button { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 10px; border-radius: 6px; text-align: left; }
+  .menu button:hover, .menu button:focus-visible { background: var(--accent-soft); outline: none; }
+  .menu svg { flex: none; color: var(--ink-2); }
+  .menu hr { border: 0; border-top: 1px solid rgba(0,0,0,.08); margin: 4px 2px; }
+
   .memory { padding: 12px; border-radius: 12px; background: rgba(255,255,255,.65); }
   .memory .head { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: var(--ink-2); font-weight: 500; }
   .memory .total { font-size: 15px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -67,6 +84,8 @@
     <button class="icon-btn" id="new-tab-top" aria-label="New tab" title="New tab (Ctrl T)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
   </div>
 
+  <div class="pinned" id="pinned" role="tablist" aria-label="Pinned tabs"></div>
+
   <div class="section"><span class="dot" aria-hidden="true"></span>Tabs<span class="count" id="tab-count"></span></div>
   <div class="tabs" id="tabs" role="tablist" aria-label="Open tabs" aria-orientation="vertical"></div>
   <button class="new-tab" id="new-tab" title="New tab (Ctrl T)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New tab</button>
@@ -78,6 +97,7 @@
     <div class="actions"><button class="link-btn" id="sleep-others" title="Ctrl ⇧ S">Sleep other tabs</button></div>
   </section>
 </nav>
+<div class="menu" id="menu" role="menu" hidden></div>
 
 <script>
 (() => {
@@ -92,15 +112,17 @@
     unloaded: ['#A3A19B', 'Not loaded yet', '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>'],
     saved: ['#5F5E5A', 'Sleeping: memory released. Your edits are saved and come back when opened',
       '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/><path d="M15 3.5h5M17.5 1v5" stroke-width="1.8"/>'],
+    awake: ['#B7791F', 'Never sleeps (you chose this)',
+      '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'],
     audio: ['#3B5BDB', 'Playing audio: kept awake', '<path d="M11 5L6 9H3v6h3l5 4z"/><path d="M16 9a4 4 0 0 1 0 6"/>'],
   };
   const FAV_COLORS = ['#DCDAF5', '#D4E6D0', '#F3E7B8', '#F6D9C8', '#D6E4F0', '#EBD5E6'];
   const svgNS = 'http://www.w3.org/2000/svg';
 
-  function icon(kind) {
+  function icon(kind, size = 13) {
     const [color, label, paths] = ICONS[kind];
     const svg = document.createElementNS(svgNS, 'svg');
-    for (const [k, v] of Object.entries({ role: 'img', 'aria-label': label, width: 13, height: 13, viewBox: '0 0 24 24',
+    for (const [k, v] of Object.entries({ role: 'img', 'aria-label': label, width: size, height: size, viewBox: '0 0 24 24',
       fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-linecap': 'round' })) svg.setAttribute(k, v);
     svg.innerHTML = paths; // constant markup above, never page data
     const title = document.createElementNS(svgNS, 'title');
@@ -129,6 +151,39 @@
     return g >= 1 ? g.toFixed(g >= 10 ? 0 : 1) + ' GB' : Math.round(bytes / 2 ** 20) + ' MB';
   }
 
+  // The one icon a tab shows, most important first.
+  function stateIcon(tab) {
+    if (tab.audible) return 'audio';
+    if (tab.keep_awake) return 'awake';
+    if (tab.state === 'sleeping' && tab.saved_fields > 0) return 'saved';
+    return ICONS[tab.state] ? tab.state : null;
+  }
+
+  function renderPin(tab, active) {
+    const tile = document.createElement('div');
+    tile.className = 'pin ' + tab.state + (tab.id === active ? ' active' : '');
+    tile.setAttribute('role', 'tab');
+    tile.setAttribute('aria-selected', String(tab.id === active));
+    tile.setAttribute('aria-label', tab.title || tab.host || 'Pinned tab');
+    tile.tabIndex = tab.id === active ? 0 : -1;
+    tile.dataset.id = tab.id;
+    tile.title = (tab.title || tab.host) + (tab.host ? '\n' + tab.host : '') + '\nRight-click for options';
+    const fav = document.createElement('span');
+    fav.className = 'fav';
+    fav.style.background = favColor(tab.host || tab.title);
+    fav.textContent = letterFor(tab);
+    fav.setAttribute('aria-hidden', 'true');
+    tile.append(fav);
+    const kind = stateIcon(tab);
+    if (kind && kind !== 'unloaded') {
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.append(icon(kind, 11));
+      tile.append(badge);
+    }
+    return tile;
+  }
+
   function renderTab(tab, active) {
     const row = document.createElement('div');
     row.className = 'tab ' + tab.state + (tab.id === active ? ' active' : '');
@@ -150,9 +205,8 @@
 
     const state = document.createElement('span');
     state.className = 'state';
-    if (tab.audible) state.append(icon('audio'));
-    else if (tab.state === 'sleeping' && tab.saved_fields > 0) state.append(icon('saved'));
-    else if (ICONS[tab.state]) state.append(icon(tab.state));
+    const kind = stateIcon(tab);
+    if (kind) state.append(icon(kind));
 
     const close = document.createElement('button');
     close.className = 'close';
@@ -165,10 +219,17 @@
     return row;
   }
 
+  const tabsById = new Map();
+
   window.rb = {
     render(s) {
+      tabsById.clear();
+      for (const t of s.tabs) tabsById.set(t.id, t);
+      const pinned = s.tabs.filter((t) => t.pinned);
+      const others = s.tabs.filter((t) => !t.pinned);
+      $('pinned').replaceChildren(...pinned.map((t) => renderPin(t, s.active)));
       const list = $('tabs');
-      const rows = s.tabs.map((t) => renderTab(t, s.active));
+      const rows = others.map((t) => renderTab(t, s.active));
       if (rows.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'empty';
@@ -176,7 +237,7 @@
         rows.push(empty);
       }
       list.replaceChildren(...rows);
-      $('tab-count').textContent = s.tabs.length;
+      $('tab-count').textContent = others.length;
       const activeRow = list.querySelector('.tab.active');
       if (activeRow) activeRow.scrollIntoView({ block: 'nearest' });
 
@@ -218,6 +279,78 @@
       send({ cmd: 'close', tab: Number(rows[i].dataset.id) });
     }
   });
+
+  $('pinned').addEventListener('click', (e) => {
+    const tile = e.target.closest('.pin');
+    if (tile) send({ cmd: 'activate', tab: Number(tile.dataset.id) });
+  });
+  $('pinned').addEventListener('keydown', (e) => {
+    const tile = e.target.closest('.pin');
+    if (tile && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      send({ cmd: 'activate', tab: Number(tile.dataset.id) });
+    }
+  });
+
+  // Right-click menu (also Shift+F10 or the context-menu key on a focused tab).
+  const MENU_ICONS = {
+    pin: '<path d="M9 3h6l-1 6 4 4H6l4-4z"/><path d="M12 13v8"/>',
+    awake: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/>',
+    close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  };
+  const menu = $('menu');
+  function hideMenu() { menu.hidden = true; }
+  function openMenu(id, x, y) {
+    const t = tabsById.get(id);
+    if (!t) return;
+    const items = [
+      ['pin', t.pinned ? 'Unpin tab' : 'Pin tab', { cmd: 'pin', tab: id, pinned: !t.pinned }],
+      ['awake', t.keep_awake ? 'Allow sleeping' : 'Never sleep', { cmd: 'keep_awake', tab: id, on: !t.keep_awake }],
+      null,
+      ['close', 'Close tab', { cmd: 'close', tab: id }],
+    ];
+    menu.replaceChildren(...items.map((item) => {
+      if (!item) return document.createElement('hr');
+      const [kind, label, msg] = item;
+      const b = document.createElement('button');
+      b.setAttribute('role', 'menuitem');
+      b.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        + MENU_ICONS[kind] + '</svg>'; // constant markup, never page data
+      b.append(label);
+      b.addEventListener('click', () => { hideMenu(); send(msg); });
+      return b;
+    }));
+    menu.hidden = false;
+    const r = menu.getBoundingClientRect();
+    menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
+    menu.querySelector('button').focus();
+  }
+  document.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const el = e.target.closest('.tab, .pin');
+    if (el) openMenu(Number(el.dataset.id), e.clientX, e.clientY); else hideMenu();
+  });
+  document.addEventListener('mousedown', (e) => { if (!menu.contains(e.target)) hideMenu(); });
+  document.addEventListener('keydown', (e) => {
+    if (!menu.hidden) {
+      const items = [...menu.querySelectorAll('button')];
+      const i = items.indexOf(document.activeElement);
+      if (e.key === 'Escape') { hideMenu(); e.preventDefault(); }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+      }
+      return;
+    }
+    const el = document.activeElement && document.activeElement.closest('.tab, .pin');
+    if (el && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      openMenu(Number(el.dataset.id), r.left + 16, r.bottom);
+    }
+  });
+  window.addEventListener('blur', hideMenu);
 
   $('new-tab').addEventListener('click', () => send({ cmd: 'new_tab' }));
   $('new-tab-top').addEventListener('click', () => send({ cmd: 'new_tab' }));

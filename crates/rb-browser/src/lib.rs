@@ -147,6 +147,17 @@ impl<E: Engine> Browser<E> {
         Ok(next)
     }
 
+    /// "Never sleep this tab". Turning it on also wakes the tab if it is
+    /// frozen; a discarded tab stays asleep until opened.
+    pub fn set_keep_awake(&mut self, id: TabId, on: bool, now: Millis) -> Result<(), BrowserError> {
+        self.tabs.tab_mut(id)?.signals.keep_awake = on;
+        if on && self.tabs.tab(id)?.state == TabState::Frozen {
+            self.engine.execute(Command::Resume { tab: id })?;
+            self.tabs.set_state(id, TabState::Hidden, now)?;
+        }
+        Ok(())
+    }
+
     /// Run the lifecycle planner once and carry out its decisions.
     /// A failed engine call leaves that tab's state unchanged; the planner
     /// will reconsider it next tick.
@@ -467,6 +478,17 @@ mod tests {
         // Not retried while the user stays away.
         discard_now(&mut b);
         assert_ne!(b.tabs().tab(a).unwrap().state, TabState::Discarded);
+    }
+
+    #[test]
+    fn keep_awake_wakes_a_frozen_tab_and_stops_the_planner() {
+        let (mut b, ws) = browser();
+        let (a, _) = hidden_frozen_tab(&mut b, ws);
+        b.set_keep_awake(a, true, Millis::from_mins(11)).unwrap();
+        assert_eq!(b.tabs().tab(a).unwrap().state, TabState::Hidden);
+        assert!(!b.engine().views[&a].frozen);
+        discard_now(&mut b);
+        assert_eq!(b.tabs().tab(a).unwrap().state, TabState::Hidden);
     }
 
     #[test]

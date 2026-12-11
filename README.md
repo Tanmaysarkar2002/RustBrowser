@@ -2,7 +2,15 @@
 
 A memory-efficient, privacy-first, developer-friendly desktop browser. It uses Chromium's engine through CEF, and a **Rust core** owns the browser layer: the tab lifecycle and memory policy, privacy filtering, sessions, process supervision, and DevTools integration.
 
-> **Status: Phase 1 spikes.** The Rust core builds and is tested. The CEF shell runs on Linux (sandboxed), with a live tab sidebar, a URL bar, tab freezing/discarding and ad blocking; Windows/macOS packaging is next. See [S1](docs/spikes/S1-cef-shell.md) and [S2](docs/spikes/S2-lifecycle.md).
+> **Status: Phase 1 spikes.** The Rust core builds and is tested. The CEF shell runs on Linux (sandboxed). It has:
+>
+> - a live tab sidebar with pinned tabs and a right-click menu (pin, never sleep, close);
+> - a URL bar;
+> - docked DevTools;
+> - ad blocking;
+> - tab freezing and discarding, where a discarded tab keeps its form fields and scroll position ([ADR 0005](docs/adr/0005-page-snapshots.md)).
+>
+> Windows/macOS packaging is next. See [S1](docs/spikes/S1-cef-shell.md) and [S2](docs/spikes/S2-lifecycle.md).
 
 ## UI concept
 

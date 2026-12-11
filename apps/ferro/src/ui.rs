@@ -39,6 +39,9 @@ pub struct UiTab {
     pub audible: bool,
     /// Edited form fields saved for a sleeping tab, restored when it is opened.
     pub saved_fields: usize,
+    pub pinned: bool,
+    /// The user asked for this tab never to be put to sleep.
+    pub keep_awake: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -72,6 +75,14 @@ pub enum UiCommand {
     Reload,
     SleepOthers,
     DevTools,
+    Pin {
+        tab: u64,
+        pinned: bool,
+    },
+    KeepAwake {
+        tab: u64,
+        on: bool,
+    },
 }
 
 pub fn parse_command(body: &str) -> Result<UiCommand, serde_json::Error> {
@@ -184,6 +195,18 @@ mod tests {
             parse_command(r#"{"cmd":"dev_tools"}"#).unwrap(),
             UiCommand::DevTools
         );
+        assert_eq!(
+            parse_command(r#"{"cmd":"pin","tab":4,"pinned":true}"#).unwrap(),
+            UiCommand::Pin {
+                tab: 4,
+                pinned: true
+            }
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"keep_awake","tab":4,"on":false}"#).unwrap(),
+            UiCommand::KeepAwake { tab: 4, on: false }
+        );
+        assert!(parse_command(r#"{"cmd":"pin","tab":4}"#).is_err());
         assert!(parse_command(r#"{"cmd":"rm_rf"}"#).is_err());
         assert!(parse_command("not json").is_err());
     }
@@ -253,6 +276,8 @@ mod tests {
                 state: "active",
                 audible: false,
                 saved_fields: 0,
+                pinned: false,
+                keep_awake: false,
             }],
             memory: UiMemory {
                 bytes: None,

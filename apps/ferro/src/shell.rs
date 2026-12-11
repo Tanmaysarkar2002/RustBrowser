@@ -246,6 +246,8 @@ impl Shell {
                     state: ui::state_name(t.state),
                     audible: t.signals.audible,
                     saved_fields: t.snapshot.as_ref().map_or(0, |s| s.fields),
+                    pinned: t.pinned,
+                    keep_awake: t.signals.keep_awake,
                 })
                 .collect()
             })
@@ -361,6 +363,15 @@ impl Shell {
                 self.handle(Shortcut::DevTools);
                 Ok(())
             }
+            UiCommand::Pin { tab: id, pinned } => self
+                .browser
+                .tabs_mut()
+                .set_pinned(tab(id), pinned)
+                .map_err(|e| e.to_string()),
+            UiCommand::KeepAwake { tab: id, on } => self
+                .browser
+                .set_keep_awake(tab(id), on, now)
+                .map_err(|e| e.to_string()),
         };
         if let Err(e) = result {
             warn!(error = %e, "UI command failed");
