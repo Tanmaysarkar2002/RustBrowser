@@ -8,7 +8,8 @@ every request path, so tests can tell which requests were never sent
 (blocked in the browser) from those that arrived.
 
 Pages are synthetic stand-ins for kinds of real sites (light article,
-DOM-heavy, JS-heap-heavy, garbage-heavy, image-heavy, busy timers, form).
+DOM-heavy, JS-heap-heavy, garbage-heavy, image-heavy, busy timers, form,
+rich-text editor with same- and cross-origin frames).
 Real-site numbers need a machine with open web access.
 
 usage: serve.py [--port 8765] [--log requests.jsonl]
@@ -53,7 +54,7 @@ PAGES = {
     "/": page("Corpus index", "<ul>" + "".join(
         f'<li><a href="{p}">{p}</a></li>' for p in
         ["/article.html", "/dom-heavy.html", "/js-heap.html", "/js-garbage.html",
-         "/images.html", "/busy.html", "/form.html", "/ads.html",
+         "/images.html", "/busy.html", "/form.html", "/editor.html", "/ads.html",
          "/webaudio.html", "/audio.html"]) + "</ul>"),
     "/article.html": page("Light article", LOREM * 40),
     "/dom-heavy.html": page("DOM-heavy page", "<div id=root></div>", """
@@ -121,6 +122,14 @@ document.getElementById('b').onclick = () => (a.paused ? a.play() : a.pause());"
     "/form.html": page("Form with unsaved work",
         '<label>Title <input id=t name=title></label><br><label>Notes<br>'
         '<textarea id=n name=notes rows=8 cols=60></textarea></label>'),
+    "/editor.html": page("Rich-text editor",
+        '<div id=ed contenteditable style="border:1px solid #bbb;border-radius:6px;padding:8px 12px;min-height:90px">'
+        '<p>Notes:</p></div><p>Same-origin frame, then a cross-origin one (localhost):</p>'
+        '<iframe id=same src="/frame.html" style="width:100%;height:150px;border:1px solid #bbb"></iframe>'
+        '<iframe id=cross src="http://localhost:{port}/frame.html" style="width:100%;height:150px;border:1px solid #bbb"></iframe>'),
+    "/frame.html": '<!doctype html><meta charset="utf-8"><body style="font:15px system-ui;margin:8px">'
+        '<textarea id=ta rows=2 cols=50></textarea>'
+        '<div id=fed contenteditable style="border:1px dashed #999;padding:4px;margin-top:6px">Frame editor</div></body>',
     "/ads.html": page("Ads and trackers test",
         '<p>Each resource below matches EasyList/EasyPrivacy. The server log shows which arrived.</p>'
         '<img src="http://localhost:{port}/ads/banners/banner1.png" width=10 height=10>'

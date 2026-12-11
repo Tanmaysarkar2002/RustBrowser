@@ -198,8 +198,19 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Discarding {
     view: BrowserView,
+    /// The CDP call in flight for `step`.
     message_id: i32,
+    step: SnapStep,
     deadline: Instant,
+}
+
+/// The snapshot runs in the engine's isolated world, which takes three CDP
+/// calls: find the main frame, find (or make) the world in it, evaluate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnapStep {
+    FrameTree,
+    World,
+    Evaluate,
 }
 
 impl std::fmt::Debug for CefEngine {
@@ -236,8 +247,15 @@ impl CefEngine {
             .ok_or(EngineError::NoView(tab))
     }
 
+    /// The tab's browser host, including a view parked while it is being
+    /// discarded (its snapshot still needs CDP).
     fn host(&self, tab: TabId) -> Result<BrowserHost, EngineError> {
-        self.browser(tab)?.host().ok_or(EngineError::NoView(tab))
+        let parked = || self.discarding.get(&tab).and_then(|d| d.view.browser());
+        self.browser(tab)
+            .ok()
+            .or_else(parked)
+            .and_then(|b| b.host())
+            .ok_or(EngineError::NoView(tab))
     }
 
     /// Send a CDP command to the tab over CEF's in-process DevTools channel.
@@ -272,11 +290,7 @@ impl CefEngine {
         if !self.views.contains_key(&tab) {
             return Err(EngineError::NoView(tab));
         }
-        let params = serde_json::json!({
-            "expression": snapshot::SNAPSHOT_JS,
-            "returnByValue": true,
-        });
-        let message_id = self.cdp(tab, "Runtime.evaluate", params)?;
+        let message_id = self.cdp(tab, "Page.getFrameTree", serde_json::json!({}))?;
         self.shared.awaited().insert(message_id, None);
         let view = self.views.remove(&tab).ok_or(EngineError::NoView(tab))?;
         self.discarding.insert(
@@ -284,6 +298,7 @@ impl CefEngine {
             Discarding {
                 view,
                 message_id,
+                step: SnapStep::FrameTree,
                 deadline: Instant::now() + SNAPSHOT_TIMEOUT,
             },
         );
@@ -296,18 +311,25 @@ impl CefEngine {
         let now = Instant::now();
         let tabs: Vec<TabId> = self.discarding.keys().copied().collect();
         for tab in tabs {
-            let (message_id, deadline) = {
+            let (message_id, step, deadline) = {
                 let d = &self.discarding[&tab];
-                (d.message_id, d.deadline)
+                (d.message_id, d.step, d.deadline)
             };
             let reply = self.shared.awaited().get(&message_id).cloned().flatten();
-            let outcome = match reply {
-                Some((true, body)) => {
+            let outcome = match (reply, step) {
+                (Some((true, body)), SnapStep::Evaluate) => {
                     snapshot::parse_evaluate_reply(&body).map_err(|e| e.to_string())
                 }
-                Some((false, body)) => Err(String::from_utf8_lossy(&body).into_owned()),
-                None if now >= deadline => Err("timed out".into()),
-                None => continue,
+                (Some((true, body)), _) => {
+                    self.shared.awaited().remove(&message_id);
+                    match self.next_snap_step(tab, step, &body) {
+                        Ok(()) => continue,
+                        Err(e) => Err(e),
+                    }
+                }
+                (Some((false, body)), _) => Err(String::from_utf8_lossy(&body).into_owned()),
+                (None, _) if now >= deadline => Err("timed out".into()),
+                (None, _) => continue,
             };
             self.shared.awaited().remove(&message_id);
             let Some(d) = self.discarding.remove(&tab) else {
@@ -344,6 +366,36 @@ impl CefEngine {
                 }
             }
         }
+    }
+
+    /// Send the next CDP call of a snapshot, given the reply to `step`.
+    fn next_snap_step(&mut self, tab: TabId, step: SnapStep, body: &[u8]) -> Result<(), String> {
+        let (method, params, next) = match step {
+            SnapStep::FrameTree => {
+                let frame = snapshot::main_frame_id(body).ok_or("no main frame")?;
+                (
+                    "Page.createIsolatedWorld",
+                    snapshot::world_params(&frame),
+                    SnapStep::World,
+                )
+            }
+            SnapStep::World => {
+                let context = snapshot::world_context(body).ok_or("no isolated world")?;
+                (
+                    "Runtime.evaluate",
+                    snapshot::evaluate_params(context),
+                    SnapStep::Evaluate,
+                )
+            }
+            SnapStep::Evaluate => return Err("snapshot already evaluated".into()),
+        };
+        let id = self.cdp(tab, method, params).map_err(|e| e.to_string())?;
+        self.shared.awaited().insert(id, None);
+        if let Some(d) = self.discarding.get_mut(&tab) {
+            d.message_id = id;
+            d.step = next;
+        }
+        Ok(())
     }
 
     /// Ask every tab's browser to close, for window shutdown. True once all of
@@ -696,11 +748,21 @@ impl Engine for CefEngine {
                 self.undock_devtools(*tab);
             }
             if let EngineEvent::ViewCreated { tab } = event {
-                // Audible detection (see audio.rs). The domains stay enabled
-                // across navigations of this browser.
-                for domain in ["WebAudio.enable", "Media.enable"] {
-                    if let Err(e) = self.cdp(*tab, domain, serde_json::json!({})) {
-                        warn!(%tab, error = %e, "could not enable {domain}");
+                // Audible detection (see audio.rs), and the edit watcher for
+                // snapshots (see snapshot.rs; it needs the Page domain). They
+                // stay in place across navigations of this browser.
+                let calls = [
+                    ("WebAudio.enable", serde_json::json!({})),
+                    ("Media.enable", serde_json::json!({})),
+                    ("Page.enable", serde_json::json!({})),
+                    (
+                        "Page.addScriptToEvaluateOnNewDocument",
+                        snapshot::watch_params(),
+                    ),
+                ];
+                for (method, params) in calls {
+                    if let Err(e) = self.cdp(*tab, method, params) {
+                        warn!(%tab, error = %e, "CDP {method} failed");
                     }
                 }
             }
