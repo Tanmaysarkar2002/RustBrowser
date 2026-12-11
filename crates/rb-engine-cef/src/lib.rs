@@ -193,7 +193,16 @@ pub struct CefEngine {
     discarding: HashMap<TabId, Discarding>,
     /// Back/forward history of tabs that were discarded (see history.rs).
     saved_history: HashMap<TabId, history::SavedHistory>,
+    /// Views whose browser is closing: they stay in the hierarchy (hidden)
+    /// until CEF reports the browser closed, or for `CLOSE_GRACE`.
+    closing: Vec<(TabId, BrowserView, Instant)>,
 }
+
+/// How long a closing browser keeps its view. Removing the view in the same
+/// turn as `close_browser` leaves a page with unload handlers alive until
+/// shutdown (measured on YouTube, GitHub and `unload.html` in the corpus);
+/// removing it a moment later completes the close at once.
+const CLOSE_GRACE: Duration = Duration::from_millis(300);
 
 /// How long a page gets to hand over its snapshot. Past this the discard is
 /// called off and the page kept.
@@ -241,6 +250,7 @@ impl CefEngine {
             audio: HashMap::new(),
             discarding: HashMap::new(),
             saved_history: HashMap::new(),
+            closing: Vec::new(),
         }
     }
 
@@ -707,11 +717,46 @@ impl CefEngine {
         self.shared.blocked_map().remove(&tab);
         self.shared.restores().remove(&tab);
         if let Some(host) = bv.browser().and_then(|b| b.host()) {
+            // Wake a frozen page first, so its unload and pagehide handlers
+            // can run as on any close (the view itself goes in reap_closing).
+            self.devtools_message_id += 1;
+            let wake = serde_json::json!({
+                "id": self.devtools_message_id,
+                "method": "Page.setWebLifecycleState",
+                "params": { "state": "active" },
+            });
+            host.send_dev_tools_message(Some(wake.to_string().as_bytes()));
             // Force: skip beforeunload. The planner never discards tabs that registered one.
             host.close_browser(1);
         }
-        let mut view = View::from(&bv);
-        self.content.remove_child_view(Some(&mut view));
+        // Keep the view, hidden, until the browser has closed or for
+        // CLOSE_GRACE: see there.
+        View::from(&bv).set_visible(0);
+        self.closing.push((tab, bv, Instant::now() + CLOSE_GRACE));
+    }
+
+    /// Remove the views of browsers that finished closing, or whose grace
+    /// period is over (which lets a page with unload handlers finish closing).
+    fn reap_closing(&mut self, events: &[EngineEvent]) {
+        let now = Instant::now();
+        let closed: Vec<TabId> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ViewClosed { tab } => Some(*tab),
+                _ => None,
+            })
+            .collect();
+        let mut keep = Vec::new();
+        for (tab, bv, deadline) in std::mem::take(&mut self.closing) {
+            let done = closed.contains(&tab) || bv.browser().is_none();
+            if done || now >= deadline {
+                let mut view = View::from(&bv);
+                self.content.remove_child_view(Some(&mut view));
+            } else {
+                keep.push((tab, bv, deadline));
+            }
+        }
+        self.closing = keep;
     }
 }
 
@@ -833,6 +878,7 @@ impl Engine for CefEngine {
                 events.push(EngineEvent::AudibleChanged { tab: *tab, audible });
             }
         }
+        self.reap_closing(&events);
         for event in &events {
             if let EngineEvent::DevToolsChanged { tab, open: false } = event {
                 self.undock_devtools(*tab);
@@ -1125,11 +1171,13 @@ wrap_life_span_handler! {
         // this as a re-entrant can_close during discard). During shutdown we
         // want exactly that, and only then does try_close_browser report ready.
         fn do_close(&self, _browser: Option<&mut Browser>) -> i32 {
+            debug!(tab = %self.tab, "tab browser do_close");
             i32::from(!self.shared.shutting_down.load(Ordering::Acquire))
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            self.shared.live.fetch_sub(1, Ordering::AcqRel);
+            let live = self.shared.live.fetch_sub(1, Ordering::AcqRel) - 1;
+            debug!(tab = %self.tab, live, "tab browser closed");
             self.shared.push(EngineEvent::ViewClosed { tab: self.tab });
         }
     }

@@ -54,7 +54,7 @@ PAGES = {
     "/": page("Corpus index", "<ul>" + "".join(
         f'<li><a href="{p}">{p}</a></li>' for p in
         ["/article.html", "/dom-heavy.html", "/js-heap.html", "/js-garbage.html",
-         "/images.html", "/busy.html", "/form.html", "/editor.html", "/ads.html",
+         "/images.html", "/busy.html", "/form.html", "/editor.html", "/unload.html", "/ads.html",
          "/webaudio.html", "/audio.html"]) + "</ul>"),
     "/article.html": page("Light article", LOREM * 40),
     "/dom-heavy.html": page("DOM-heavy page", "<div id=root></div>", """
@@ -130,6 +130,9 @@ document.getElementById('b').onclick = () => (a.paused ? a.play() : a.pause());"
     "/frame.html": '<!doctype html><meta charset="utf-8"><body style="font:15px system-ui;margin:8px">'
         '<textarea id=ta rows=2 cols=50></textarea>'
         '<div id=fed contenteditable style="border:1px dashed #999;padding:4px;margin-top:6px">Frame editor</div></body>',
+    "/unload.html": page("Page with unload handlers",
+        "<p>Registers unload and pagehide handlers, like many large sites.</p>",
+        "addEventListener('unload', () => {}); addEventListener('pagehide', () => {});"),
     "/ads.html": page("Ads and trackers test",
         '<p>Each resource below matches EasyList/EasyPrivacy. The server log shows which arrived.</p>'
         '<img src="http://localhost:{port}/ads/banners/banner1.png" width=10 height=10>'

@@ -14,6 +14,12 @@ Lifecycle tiers: **Active → Hidden (engine throttling) → Frozen (GC, then CD
 - **CEF patch P1** (restore navigation entries) is the first patch planned for strategy B.
 
 ## Consequences
+- **Closing a discarded tab's browser (found on YouTube and GitHub, fixed 2026-12-11).** The engine called `close_browser` and removed the view in the same turn. For a page with unload or pagehide handlers (corpus page `unload.html`), the browser then never closed: its renderer, about 250 MB for YouTube, stayed alive until shutdown, and reopening the tab started a second one. The engine now:
+  - wakes the page (`Page.setWebLifecycleState active`);
+  - closes the browser;
+  - keeps the hidden view for 300 ms (`CLOSE_GRACE`) or until `on_before_close`, then removes it.
+
+  The browser now closes within a tick. Chromium ends YouTube's renderer about 30 s later, consistent with it waiting for the page's last background requests.
 - ✅ No user-visible state loss is a test-enforced invariant (the zero-state-loss suite).
 - ❌ Memory savings before P1 are lower than an aggressive discard policy would give.
 - ❌ Real reclaim per tier must be measured (spike S2) before the policy thresholds are tuned.
