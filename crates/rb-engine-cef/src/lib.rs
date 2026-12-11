@@ -71,6 +71,8 @@ pub struct Shared {
     shutting_down: AtomicBool,
     /// Called on the UI thread with each message the browser UI page sends.
     on_ui_message: fn(&str),
+    /// Called on the UI thread when a reply in `awaited` arrives.
+    on_reply: fn(),
     /// Requests blocked per tab since its last main-frame navigation.
     blocked: Mutex<HashMap<TabId, u32>>,
     /// When we last closed a docked DevTools (see `CefEngine::close_devtools`).
@@ -95,6 +97,7 @@ impl Shared {
         privacy: Option<Arc<PrivacyEngine>>,
         on_shortcut: fn(Shortcut),
         on_ui_message: fn(&str),
+        on_reply: fn(),
     ) -> Arc<Self> {
         Arc::new(Self {
             events: Mutex::new(Vec::new()),
@@ -103,6 +106,7 @@ impl Shared {
             live: AtomicUsize::new(0),
             shutting_down: AtomicBool::new(false),
             on_ui_message,
+            on_reply,
             blocked: Mutex::new(HashMap::new()),
             devtools_closed_at: Mutex::new(None),
             awaited: Mutex::new(HashMap::new()),
@@ -447,6 +451,55 @@ impl CefEngine {
         }
     }
 
+    /// Where the tab content (the page, without docked DevTools) is, in
+    /// screen coordinates.
+    pub fn content_rect_in_screen(&self) -> Rect {
+        View::from(&self.content).bounds_in_screen()
+    }
+
+    /// Ask for a JPEG of what `tab` shows. Returns an id for `take_screenshot`.
+    pub fn capture_screenshot(&mut self, tab: TabId) -> Result<i32, EngineError> {
+        let params = serde_json::json!({ "format": "jpeg", "quality": 80, "fromSurface": true });
+        let id = self.cdp(tab, "Page.captureScreenshot", params)?;
+        self.shared.awaited().insert(id, None);
+        Ok(id)
+    }
+
+    /// The screenshot for `id` as base64 JPEG once it has arrived; `None`
+    /// while it is pending.
+    pub fn take_screenshot(&mut self, id: i32) -> Option<Result<String, String>> {
+        let mut awaited = self.shared.awaited();
+        match awaited.get(&id) {
+            Some(None) => return None,
+            None => return Some(Err("no such capture".into())),
+            Some(Some(_)) => {}
+        }
+        let (ok, body) = awaited.remove(&id).flatten()?;
+        if !ok {
+            return Some(Err(String::from_utf8_lossy(&body).into_owned()));
+        }
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            data: String,
+        }
+        Some(match serde_json::from_slice::<Reply>(&body) {
+            Ok(r)
+                if r.data
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) =>
+            {
+                Ok(r.data)
+            }
+            Ok(_) => Err("not base64".into()),
+            Err(e) => Err(e.to_string()),
+        })
+    }
+
+    /// Stop waiting for a reply (its result will be dropped).
+    pub fn forget_reply(&mut self, id: i32) {
+        self.shared.awaited().remove(&id);
+    }
+
     /// True for a short while after Ferro closed a docked DevTools: a window
     /// close request then comes from CEF, not from the user.
     pub fn devtools_closed_recently(&self) -> bool {
@@ -662,10 +715,13 @@ wrap_dev_tools_message_observer! {
             success: i32,
             result: Option<&[u8]>,
         ) {
-            if let Some(slot) = self.shared.awaited().get_mut(&message_id) {
+            let mut awaited = self.shared.awaited();
+            if let Some(slot) = awaited.get_mut(&message_id) {
                 // A reply the engine reads (a snapshot). Not logged: it holds
                 // what the user typed.
                 *slot = Some((success != 0, result.unwrap_or_default().to_vec()));
+                drop(awaited);
+                (self.shared.on_reply)();
                 return;
             }
             let text = result.map(String::from_utf8_lossy).unwrap_or_default();

@@ -43,7 +43,8 @@ Chrome's own DevTools, docked on the right of the page, one per tab. Open and cl
 
 Ctrl+K, or the search button in the sidebar, opens a floating command bar over the page. One box does four things: switch to an open tab, open an address, search, or run a command (pin, never sleep, sleep other tabs, DevTools, reload, back and forward, new and close tab).
 
-- **Overlay.** It is a UI `BrowserView` in a window overlay (`Window::add_overlay_view`, custom docking), placed under the toolbar. The page reports its height so the overlay fits its content.
+- **Overlay.** It is a UI `BrowserView` in a window overlay (`Window::add_overlay_view`, custom docking), placed under the toolbar. The page reports its height so the overlay fits its content. It is centred over the page view, not over docked DevTools.
+- **Rounded corners.** A windowed CEF view always paints an opaque rectangle: `BrowserSettings.background_color` with alpha 0 only works with off-screen rendering (tried, the corners stayed white). So when the bar opens, Ferro asks the active page for a JPEG of itself (CDP `Page.captureScreenshot`, kept in memory, never written to disk) and the bar paints the part it covers behind the card. The bar is open only briefly, so the corners being a still image goes unnoticed. With no loaded page (or if the capture fails) the corners stay white.
 - **Ranking in Rust.** `apps/ferro/src/palette.rs` is pure and unit-tested. Each keystroke is a UI message, and the shell answers with `rb.results(...)`. Messages are handled synchronously, so there is no visible lag. Stale replies are dropped by echoing the query.
 - **Matching.** Fuzzy matching on titles and URLs: letters in order, with bonuses for word starts, runs, prefix and substring matches. Command keywords match by prefix only.
 - **Safe choices.** Choosing an entry sends its id back. The shell resolves it against the current state, so a stale entry (a closed tab, say) does nothing.

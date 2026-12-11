@@ -85,6 +85,8 @@ struct Palette {
     open: bool,
     /// Content height reported by the page.
     height: i32,
+    /// Screenshot requested for the backdrop, not yet arrived.
+    backdrop: Option<i32>,
 }
 
 /// Where the session is saved, and what was saved last.
@@ -369,20 +371,64 @@ impl Shell {
         }
     }
 
-    /// Centre the command bar over the page, below the toolbar.
-    fn place_palette(&self) {
-        let Some(p) = &self.palette else { return };
-        let size = self.window.size();
-        let column = size.width - UI_WIDTH;
-        let width = PALETTE_WIDTH.min(column - 32).max(240);
-        let y = TOOLBAR_HEIGHT + PALETTE_TOP;
-        let height = p.height.clamp(56, (size.height - y - 24).max(56));
-        p.overlay.set_bounds(Some(&Rect {
-            x: UI_WIDTH + (column - width) / 2,
+    /// Where the command bar goes: centred over the page (not over docked
+    /// DevTools), near its top.
+    fn palette_rect(&self, height: i32) -> Rect {
+        let page = self.page_rect();
+        let width = PALETTE_WIDTH.min(page.width - 32).max(240);
+        let y = page.y + PALETTE_TOP;
+        Rect {
+            x: page.x + (page.width - width) / 2,
             y,
             width,
-            height,
-        }));
+            height: height.clamp(56, (page.y + page.height - y - 16).max(56)),
+        }
+    }
+
+    /// The tab content (without docked DevTools), in window coordinates.
+    fn page_rect(&self) -> Rect {
+        let page = self.browser.engine().content_rect_in_screen();
+        let window = View::from(&self.window).bounds_in_screen();
+        Rect {
+            x: page.x - window.x,
+            y: page.y - window.y,
+            ..page
+        }
+    }
+
+    fn place_palette(&self) {
+        let Some(p) = &self.palette else { return };
+        p.overlay.set_bounds(Some(&self.palette_rect(p.height)));
+    }
+
+    /// Paint the page behind the command bar's rounded corners. A windowed
+    /// CEF view cannot be transparent, so the bar shows a screenshot of the
+    /// part of the page it covers. It is only open briefly, so the frozen
+    /// corners go unnoticed. The image stays in memory, in our own UI page.
+    fn poll_backdrop(&mut self) {
+        let Some(id) = self.palette.as_ref().and_then(|p| p.backdrop) else {
+            return;
+        };
+        let Some(result) = self.browser.engine_mut().take_screenshot(id) else {
+            return;
+        };
+        if let Some(p) = self.palette.as_mut() {
+            p.backdrop = None;
+        }
+        match result {
+            Ok(jpeg) => {
+                let page = self.page_rect();
+                let bar = self.palette_rect(0);
+                self.run_in_palette(&format!(
+                    "rb.backdrop('data:image/jpeg;base64,{jpeg}', {}, {}, {}, {})",
+                    bar.x - page.x,
+                    bar.y - page.y,
+                    page.width,
+                    page.height
+                ));
+            }
+            Err(e) => debug!(error = %e, "no backdrop for the command bar"),
+        }
     }
 
     fn toggle_palette(&mut self) {
@@ -402,6 +448,22 @@ impl Shell {
         p.overlay.set_visible(1);
         View::from(&p.view).request_focus();
         self.run_in_palette("rb.open()");
+        let page = self.active().filter(|id| {
+            self.browser
+                .tabs()
+                .tab(*id)
+                .is_ok_and(|t| t.state.is_loaded())
+        });
+        if let Some(tab) = page {
+            match self.browser.engine_mut().capture_screenshot(tab) {
+                Ok(id) => {
+                    if let Some(p) = self.palette.as_mut() {
+                        p.backdrop = Some(id);
+                    }
+                }
+                Err(e) => debug!(error = %e, "could not capture the page for the command bar"),
+            }
+        }
     }
 
     fn close_palette(&mut self, refocus: bool) {
@@ -413,6 +475,9 @@ impl Shell {
         }
         p.open = false;
         p.overlay.set_visible(0);
+        if let Some(id) = p.backdrop.take() {
+            self.browser.engine_mut().forget_reply(id);
+        }
         if refocus {
             self.focus_active();
         }
@@ -857,6 +922,17 @@ fn on_shortcut(shortcut: Shortcut) {
     });
 }
 
+/// A reply the engine awaited has arrived (UI thread).
+fn on_engine_reply() {
+    APP.with(|cell| {
+        if let Ok(mut app) = cell.try_borrow_mut() {
+            if let Some(app) = app.as_mut() {
+                app.poll_backdrop();
+            }
+        }
+    });
+}
+
 /// UI → core message (UI thread). Queued, then handled as soon as `APP` is free.
 fn on_ui_message(body: &str) {
     UI_INBOX.with(|q| q.borrow_mut().push_back(body.to_owned()));
@@ -882,6 +958,8 @@ fn schedule_tick() {
 
 /// The command bar's view, in a window overlay (hidden until opened).
 fn create_palette(shared: &Arc<Shared>, window: &Window) -> Option<Palette> {
+    // A windowed CEF view cannot be transparent (only off-screen rendering
+    // can), so the rounded corners get their backdrop from `poll_backdrop`.
     let view = create_ui_view(
         shared,
         PALETTE_HTML,
@@ -891,7 +969,6 @@ fn create_palette(shared: &Arc<Shared>, window: &Window) -> Option<Palette> {
         },
     )?;
     let mut v = View::from(&view);
-    v.set_background_color(0);
     let overlay = window.add_overlay_view(Some(&mut v), DockingMode::CUSTOM, 1)?;
     overlay.set_visible(0);
     Some(Palette {
@@ -899,6 +976,7 @@ fn create_palette(shared: &Arc<Shared>, window: &Window) -> Option<Palette> {
         overlay,
         open: false,
         height: 120,
+        backdrop: None,
     })
 }
 
@@ -929,7 +1007,7 @@ fn build_window(window: Window) {
     }));
 
     let shields = config.privacy.is_some();
-    let shared = Shared::new(config.privacy, on_shortcut, on_ui_message);
+    let shared = Shared::new(config.privacy, on_shortcut, on_ui_message, on_engine_reply);
     let Some(ui) = create_ui_view(
         &shared,
         SIDEBAR_HTML,

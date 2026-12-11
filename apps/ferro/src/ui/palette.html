@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
 <title>Command bar</title>
 <style>
   :root {
@@ -155,11 +155,17 @@
 
   window.rb = {
     open() {
+      document.body.style.background = '';
       input.value = '';
       items = [];
       sel = 0;
       send({ cmd: 'palette_query', q: '' });
       input.focus();
+    },
+    // The page under the bar, so the rounded corners show it (see shell.rs).
+    backdrop(url, x, y, width, height) {
+      if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(url)) return;
+      document.body.style.background = `url("${url}") ${-x}px ${-y}px / ${width}px ${height}px no-repeat`;
     },
     // `query` echoes the text the results were computed for: drop stale ones.
     results(list, query) {
