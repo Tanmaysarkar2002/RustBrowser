@@ -10,6 +10,8 @@
     --ground: #E9E8E4; --surface: #FFFFFF; --ink: #2A2A28; --ink-2: #5F5E5A; --ink-3: #A3A19B;
     --accent: #3B5BDB; --accent-ink: #2B44A8; --accent-soft: #E6EBFB; --frozen: #2F6FB0; --track: #DAD8D2;
   }
+  /* Private windows: a violet tint, so the kind of window is plain at a glance. */
+  body.private { --ground: #E4E0EE; --accent: #6741D9; --accent-ink: #5032B0; --accent-soft: #ECE6FA; }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body {
@@ -25,7 +27,10 @@
   .icon-btn { width: 32px; height: 32px; border-radius: 8px; color: var(--ink-2); display: flex; align-items: center; justify-content: center; }
   .icon-btn:hover:not(:disabled) { background: rgba(0,0,0,.05); }
   .icon-btn:disabled { color: var(--ink-3); cursor: default; }
-  .brand { flex: 1; padding-left: 6px; font-weight: 700; font-size: 13px; letter-spacing: -.01em; }
+  .brand { flex: 1; display: flex; align-items: center; gap: 7px; padding-left: 6px; font-weight: 700; font-size: 13px; letter-spacing: -.01em; }
+  .private-badge, .private-note { display: none; }
+  body.private .private-badge { display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 7px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; letter-spacing: .02em; }
+  body.private .private-note { display: block; margin: -4px 4px 0; color: var(--ink-2); font-size: 11.5px; line-height: 1.35; flex: none; }
 
   .section { display: flex; align-items: center; gap: 8px; padding: 8px 8px 4px; font-size: 11.5px; font-weight: 600; color: var(--ink-2); letter-spacing: .02em; }
   .section .dot { width: 8px; height: 8px; border-radius: 3px; background: var(--accent); }
@@ -137,11 +142,12 @@
 <body>
 <nav aria-label="Browser">
   <div class="brand-row">
-    <span class="brand">Ferro</span>
+    <span class="brand">Ferro<span class="private-badge" id="private-badge"><svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11c3-4 15-4 18 0l-2 6h-4l-3-3-3 3H5z"/></svg>Private</span></span>
     <button class="icon-btn" id="palette" aria-label="Search and commands" title="Search tabs and commands (Ctrl K)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
     <button class="icon-btn" id="new-tab-top" aria-label="New tab" title="New tab (Ctrl T)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
   </div>
 
+  <p class="private-note" id="private-note">Tabs, cookies, site data and typed text in this window are kept in memory and forgotten when it closes.</p>
   <div class="spaces" id="spaces" role="tablist" aria-label="Workspaces"></div>
 
   <div class="pinned" id="pinned" role="tablist" aria-label="Pinned tabs"></div>
@@ -410,6 +416,7 @@
 
   window.rb = {
     render(s) {
+      document.body.classList.toggle('private', !!s.private);
       // Don't rebuild the list under an open name field; catch up after.
       if (renaming) { deferred = s; return; }
       const before = state;

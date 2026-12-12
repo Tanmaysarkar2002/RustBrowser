@@ -13,5 +13,6 @@ Each ADR records one decision, the alternatives considered, and its consequences
 | [0007](0007-groups-and-workspaces.md) | Tab groups and workspaces | Accepted |
 | [0008](0008-saved-history.md) | Back/forward history across discards | Accepted |
 | [0009](0009-encrypted-page-state.md) | Encrypted page state in the session | Accepted |
+| [0010](0010-private-windows.md) | Private windows | Accepted |
 
 Background and evidence: [Phase 1 feasibility study](../01-feasibility-study.md).

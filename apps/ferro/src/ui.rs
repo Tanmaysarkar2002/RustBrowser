@@ -15,6 +15,8 @@ const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct UiState {
+    /// A private window: the pages show it, and tint themselves.
+    pub private: bool,
     pub active: Option<u64>,
     /// The active tab's URL, for the address field.
     pub url: String,
@@ -452,6 +454,7 @@ mod tests {
     #[test]
     fn state_serializes_for_the_page() {
         let state = UiState {
+            private: false,
             active: Some(1),
             url: "https://a.b/".into(),
             can_back: false,

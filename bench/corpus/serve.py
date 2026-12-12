@@ -54,7 +54,7 @@ PAGES = {
     "/": page("Corpus index", "<ul>" + "".join(
         f'<li><a href="{p}">{p}</a></li>' for p in
         ["/article.html", "/dom-heavy.html", "/js-heap.html", "/js-garbage.html",
-         "/images.html", "/busy.html", "/form.html", "/editor.html", "/unload.html", "/ads.html",
+         "/images.html", "/busy.html", "/form.html", "/editor.html", "/unload.html", "/storage.html", "/ads.html",
          "/webaudio.html", "/audio.html"]) + "</ul>"),
     "/article.html": page("Light article", LOREM * 40),
     "/dom-heavy.html": page("DOM-heavy page", "<div id=root></div>", """
@@ -133,6 +133,29 @@ document.getElementById('b').onclick = () => (a.paused ? a.play() : a.pause());"
     "/unload.html": page("Page with unload handlers",
         "<p>Registers unload and pagehide handlers, like many large sites.</p>",
         "addEventListener('unload', () => {}); addEventListener('pagehide', () => {});"),
+    "/storage.html": page("Cookie and storage test",
+        '<p>Open with <code>?set=VALUE</code> to store VALUE in a cookie, localStorage and IndexedDB. '
+        'Without it, the page only shows what this profile holds.</p>'
+        '<p id=out style="font:20px monospace">reading…</p>', """
+const want = new URLSearchParams(location.search).get('set');
+if (want) {
+  document.cookie = 'ferro=' + encodeURIComponent(want) + '; max-age=86400; path=/';
+  localStorage.setItem('ferro', want);
+}
+const idb = indexedDB.open('ferro', 1);
+idb.onupgradeneeded = () => idb.result.createObjectStore('kv');
+idb.onsuccess = () => {
+  const store = idb.result.transaction('kv', 'readwrite').objectStore('kv');
+  if (want) store.put(want, 'v');
+  const get = store.get('v');
+  get.onsuccess = () => {
+    const cookie = (document.cookie.match(/ferro=([^;]*)/) || [])[1];
+    document.getElementById('out').textContent =
+      'cookie=' + (cookie ? decodeURIComponent(cookie) : '-') +
+      ' local=' + (localStorage.getItem('ferro') || '-') +
+      ' idb=' + (get.result || '-');
+  };
+};"""),
     "/ads.html": page("Ads and trackers test",
         '<p>Each resource below matches EasyList/EasyPrivacy. The server log shows which arrived.</p>'
         '<img src="http://localhost:{port}/ads/banners/banner1.png" width=10 height=10>'

@@ -8,7 +8,7 @@ use cef::*;
 use rb_browser::Browser;
 use rb_core::{GroupId, Millis, Pressure, WorkspaceId};
 use rb_engine::{Command, Engine};
-use rb_engine_cef::{CefEngine, ContentStyle, Shared, Shortcut, UI_MESSAGE_PREFIX};
+use rb_engine_cef::{CefEngine, ContentStyle, Shared, Shortcut, UI_MESSAGE_PREFIX, WindowKey};
 use rb_lifecycle::{Policy, SystemInfo};
 use rb_privacy::PrivacyEngine;
 use std::cell::{Cell, RefCell};
@@ -39,6 +39,8 @@ const CARD_RADIUS: i32 = 10;
 const CARD_GAP: i32 = 8;
 /// The window background around the card: `--ground` in the UI pages.
 const GROUND: u32 = 0xFFE9_E8E4;
+/// The same in private windows (`body.private` in the UI pages).
+const PRIVATE_GROUND: u32 = 0xFFE4_E0EE;
 /// Save the session at most this often while it keeps changing.
 const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(2);
 /// At quit, how long open tabs get to hand over their snapshots before the
@@ -64,6 +66,34 @@ struct Config {
     /// Lifecycle policy, with `--freeze-after`, `--discard-after` (seconds)
     /// and `--keep-warm` overrides for testing.
     policy: Policy,
+}
+
+impl Config {
+    /// The settings for a new window. The main window takes the command
+    /// line's URLs, session and scenario (once); a private window gets none
+    /// of them, so it starts empty and saves nothing.
+    fn for_window(&mut self, private: bool) -> Config {
+        let main = !private;
+        Config {
+            urls: if main {
+                std::mem::take(&mut self.urls)
+            } else {
+                Vec::new()
+            },
+            session: if main { self.session.take() } else { None },
+            page_state_key: if main {
+                self.page_state_key.clone()
+            } else {
+                None
+            },
+            home: self.home.clone(),
+            style: self.style,
+            privacy: self.privacy.clone(),
+            scenario: if main { self.scenario.take() } else { None },
+            scenario_out: self.scenario_out.clone(),
+            policy: self.policy.clone(),
+        }
+    }
 }
 
 /// Everything the shell owns. Lives on CEF's UI thread only.
@@ -97,6 +127,15 @@ struct Shell {
     /// Set inside `tick`; the window is closed once `APP` is no longer borrowed,
     /// because CEF calls `can_close` synchronously from `Window::close`.
     close_requested: bool,
+    /// Which window this is (see `with_shell`).
+    key: WindowKey,
+    /// A private window: its tabs use an in-memory profile, and nothing of
+    /// it is saved (ADR 0010).
+    private: bool,
+    /// Set once the window's close has started. Browsers close
+    /// asynchronously, so `can_close` refuses until they are gone and the
+    /// tick task retries.
+    closing: Cell<bool>,
     /// The window was asked to close; open tabs are snapshotted first.
     quit_asked: Cell<bool>,
     /// When the quit snapshots started, and so when to stop waiting.
@@ -146,12 +185,15 @@ impl SessionFile {
 thread_local! {
     // Set on the main thread before `initialize`, which is also CEF's UI thread on Linux.
     static CONFIG: RefCell<Option<Config>> = const { RefCell::new(None) };
-    static APP: RefCell<Option<Shell>> = const { RefCell::new(None) };
-    /// Set once a window close has started. Browsers close asynchronously, so
-    /// `can_close` refuses until they are gone and the tick task retries.
-    static CLOSING: Cell<bool> = const { Cell::new(false) };
+    /// One shell per window: the main window first, then private ones.
+    static APP: RefCell<Vec<Shell>> = const { RefCell::new(Vec::new()) };
     /// UI messages wait here if they arrive while `APP` is borrowed.
-    static UI_INBOX: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
+    static UI_INBOX: RefCell<VecDeque<(WindowKey, String)>> = const { RefCell::new(VecDeque::new()) };
+    /// Windows destroyed while `APP` was borrowed; removed on the next tick.
+    static DESTROYED: RefCell<Vec<WindowKey>> = const { RefCell::new(Vec::new()) };
+    static NEXT_WINDOW: Cell<WindowKey> = const { Cell::new(0) };
+    /// The tick loop is running (it serves every window).
+    static TICKING: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn run() -> ExitCode {
@@ -626,6 +668,9 @@ impl Shell {
         if let Some(view) = &p.view {
             View::from(view).request_focus();
         }
+        if self.private {
+            self.run_in_palette("document.body.classList.add('private')");
+        }
         self.run_in_palette("rb.open()");
         let page = self.active().filter(|id| {
             self.browser
@@ -714,6 +759,7 @@ impl Shell {
                     Cmd::Reload => Some(Shortcut::Reload),
                     Cmd::SleepOthers => Some(Shortcut::SleepOthers),
                     Cmd::DevTools => Some(Shortcut::DevTools),
+                    Cmd::NewPrivateWindow => Some(Shortcut::NewPrivateWindow),
                     _ => None,
                 };
                 match (shortcut, cmd, active) {
@@ -813,6 +859,7 @@ impl Shell {
         };
         use rb_core::TabState as S;
         UiState {
+            private: self.private,
             active: active.map(|id| id.0),
             url: active_tab.map(|t| t.url.clone()).unwrap_or_default(),
             can_back,
@@ -1185,10 +1232,15 @@ impl Shell {
             .active()
             .and_then(|id| self.browser.tabs().tab(id).ok())
             .map_or("", |t| t.title.as_str());
-        let text = if title.is_empty() {
-            "Ferro".to_owned()
+        let name = if self.private {
+            "Ferro Private"
         } else {
-            format!("{title} — Ferro")
+            "Ferro"
+        };
+        let text = if title.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{title} — {name}")
         };
         self.window.set_title(Some(&CefString::from(text.as_str())));
     }
@@ -1250,6 +1302,10 @@ impl Shell {
             }
             Shortcut::CommandBar => {
                 self.toggle_palette();
+                Ok(())
+            }
+            Shortcut::NewPrivateWindow => {
+                open_private_window();
                 Ok(())
             }
             Shortcut::DevTools => match self.active() {
@@ -1367,49 +1423,64 @@ fn sample_system() -> (Option<u64>, Pressure) {
     (bytes, pressure)
 }
 
-fn on_shortcut(shortcut: Shortcut) {
+/// Run `f` on a window's shell. `None` if the window is gone, or if the
+/// shells are busy (a CEF callback re-entered): callers skip rather than
+/// panic across the FFI boundary.
+fn with_shell<R>(key: WindowKey, f: impl FnOnce(&mut Shell) -> R) -> Option<R> {
     APP.with(|cell| {
-        // Skip rather than panic if a shortcut arrives while the app is busy.
-        if let Ok(mut app) = cell.try_borrow_mut() {
-            if let Some(app) = app.as_mut() {
-                app.handle(shortcut);
-            }
-        }
-    });
+        let mut shells = cell.try_borrow_mut().ok()?;
+        shells.iter_mut().find(|s| s.key == key).map(f)
+    })
+}
+
+fn on_shortcut(key: WindowKey, shortcut: Shortcut) {
+    // Skipped if a shortcut arrives while the app is busy.
+    with_shell(key, |app| app.handle(shortcut));
 }
 
 /// A reply the engine awaited has arrived (UI thread).
-fn on_engine_reply() {
-    APP.with(|cell| {
-        if let Ok(mut app) = cell.try_borrow_mut() {
-            if let Some(app) = app.as_mut() {
-                app.poll_backdrop();
-            }
-        }
-    });
+fn on_engine_reply(key: WindowKey) {
+    with_shell(key, Shell::poll_backdrop);
 }
 
 /// UI → core message (UI thread). Queued, then handled as soon as `APP` is free.
-fn on_ui_message(body: &str) {
-    UI_INBOX.with(|q| q.borrow_mut().push_back(body.to_owned()));
+fn on_ui_message(key: WindowKey, body: &str) {
+    UI_INBOX.with(|q| q.borrow_mut().push_back((key, body.to_owned())));
     drain_ui_inbox();
 }
 
 fn drain_ui_inbox() {
     APP.with(|cell| {
-        let Ok(mut app) = cell.try_borrow_mut() else {
+        let Ok(mut shells) = cell.try_borrow_mut() else {
             return;
         };
-        let Some(app) = app.as_mut() else { return };
-        while let Some(body) = UI_INBOX.with(|q| q.borrow_mut().pop_front()) {
-            app.handle_ui(&body);
+        while let Some((key, body)) = UI_INBOX.with(|q| q.borrow_mut().pop_front()) {
+            if let Some(app) = shells.iter_mut().find(|s| s.key == key) {
+                app.handle_ui(&body);
+            }
         }
     });
+}
+
+/// Open a private window once the current callback has returned (creating
+/// a window builds its shell, which needs `APP`).
+fn open_private_window() {
+    let mut task = OpenWindowTask::new(true);
+    post_task(ThreadId::UI, Some(&mut task));
+}
+
+fn create_window(private: bool) {
+    let key = NEXT_WINDOW.with(|n| n.replace(n.get() + 1));
+    let mut delegate = MainWindow::new(key, private);
+    window_create_top_level(Some(&mut delegate));
 }
 
 /// The tick loop. It runs every `TICK_MS`, and every `QUIT_TICK_MS` while
 /// a quit waits for snapshots, which take a few CDP round trips each.
 fn schedule_tick() {
+    if TICKING.with(|t| t.replace(true)) {
+        return;
+    }
     let mut task = TickTask::new(true);
     post_delayed_task(ThreadId::UI, Some(&mut task), TICK_MS);
 }
@@ -1461,12 +1532,12 @@ fn solid_panel(color: u32, size: Size, on_layout: Option<fn()>) -> Option<Panel>
 /// The corner masks of the page and DevTools cards (hidden until placed). Each is a
 /// translucent overlay holding one panel per run of `corners::mask`. They
 /// are created before the command bar, so the bar stays above them.
-fn create_corners(window: &Window) -> Vec<OverlayController> {
+fn create_corners(window: &Window, ground: u32) -> Vec<OverlayController> {
     let size = Size {
         width: CARD_RADIUS,
         height: CARD_RADIUS,
     };
-    let rgb = GROUND & 0x00FF_FFFF;
+    let rgb = ground & 0x00FF_FFFF;
     let mut overlays = Vec::new();
     // Four for the page card, four for the DevTools card.
     for corner in Corner::ALL.into_iter().chain(Corner::ALL) {
@@ -1569,10 +1640,11 @@ fn create_ui_view(shared: &Arc<Shared>, html: &str, size: Size) -> Option<Browse
     )
 }
 
-fn build_window(window: Window) {
-    let Some(config) = CONFIG.with(|c| c.borrow_mut().take()) else {
+fn build_window(window: Window, key: WindowKey, private: bool) {
+    let Some(config) = CONFIG.with(|c| Some(c.borrow_mut().as_mut()?.for_window(private))) else {
         return;
     };
+    let ground = if private { PRIVATE_GROUND } else { GROUND };
 
     let layout = window.set_to_box_layout(Some(&BoxLayoutSettings {
         horizontal: 1,
@@ -1581,7 +1653,13 @@ fn build_window(window: Window) {
     }));
 
     let shields = config.privacy.is_some();
-    let shared = Shared::new(config.privacy, on_shortcut, on_ui_message, on_engine_reply);
+    let shared = Shared::new(
+        key,
+        config.privacy,
+        on_shortcut,
+        on_ui_message,
+        on_engine_reply,
+    );
     let Some(ui) = create_ui_view(
         &shared,
         SIDEBAR_HTML,
@@ -1611,7 +1689,7 @@ fn build_window(window: Window) {
 
     // The toolbar itself arrives once the sidebar has loaded.
     let Some(toolbar_slot) = solid_panel(
-        GROUND,
+        ground,
         Size {
             width: 600,
             height: TOOLBAR_HEIGHT,
@@ -1627,7 +1705,7 @@ fn build_window(window: Window) {
 
     // Body: the tab content, and the DevTools dock on its right.
     // The page and the dock are cards on the window background.
-    let Some(body) = solid_panel(GROUND, Size::default(), None) else {
+    let Some(body) = solid_panel(ground, Size::default(), None) else {
         error!("could not create the body panel");
         return;
     };
@@ -1672,11 +1750,16 @@ fn build_window(window: Window) {
         layout.set_flex_for_view(Some(&mut body_view), 1);
     }
 
-    let corners = create_corners(&window);
+    let corners = create_corners(&window, ground);
     let palette = create_palette(&window);
-    let engine = CefEngine::new(content, dock, shared, config.style);
+    let Some(engine) = CefEngine::new(content, dock, shared, config.style, private) else {
+        // Never fall back to the main profile for a private window.
+        error!("could not create an in-memory profile; not opening the private window");
+        window.close();
+        return;
+    };
     let mut browser = Browser::new(engine, config.policy.clone());
-    let workspace = browser.add_workspace("Main");
+    let workspace = browser.add_workspace(if private { "Private" } else { "Main" });
     let mut app = Shell {
         browser,
         ui,
@@ -1697,6 +1780,9 @@ fn build_window(window: Window) {
         scenario: None,
         scenario_out: config.scenario_out.clone(),
         close_requested: false,
+        key,
+        private,
+        closing: Cell::new(false),
         quit_asked: Cell::new(false),
         quit_deadline: None,
         palette,
@@ -1737,8 +1823,11 @@ fn build_window(window: Window) {
             }
         }
     }
+    if private {
+        info!("private window opened");
+    }
     app.refresh();
-    APP.with(|a| *a.borrow_mut() = Some(app));
+    APP.with(|a| a.borrow_mut().push(app));
 
     window.show();
     schedule_tick();
@@ -1808,14 +1897,16 @@ wrap_browser_process_handler! {
 
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
-            let mut delegate = MainWindow::new();
-            window_create_top_level(Some(&mut delegate));
+            create_window(false);
         }
     }
 }
 
 wrap_window_delegate! {
-    struct MainWindow {}
+    struct MainWindow {
+        key: WindowKey,
+        private: bool,
+    }
 
     impl ViewDelegate {
         fn preferred_size(&self, _view: Option<&mut View>) -> Size {
@@ -1828,7 +1919,7 @@ wrap_window_delegate! {
     impl WindowDelegate {
         fn on_window_created(&self, window: Option<&mut Window>) {
             if let Some(window) = window {
-                build_window(window.clone());
+                build_window(window.clone(), self.key, self.private);
             }
         }
 
@@ -1836,28 +1927,25 @@ wrap_window_delegate! {
             APP.with(|cell| {
                 // Never panic across the FFI boundary: if the app is busy, refuse
                 // this close; the caller retries once the borrow has ended.
-                let Ok(app) = cell.try_borrow() else { return 0 };
-                if let Some(app) = app.as_ref() {
-                    if !CLOSING.get() && app.browser.engine().devtools_closed_recently() {
-                        debug!("refusing the window close that follows closing DevTools");
+                let Ok(shells) = cell.try_borrow() else { return 0 };
+                // No shell: the window never finished building.
+                let Some(app) = shells.iter().find(|s| s.key == self.key) else { return 1 };
+                if !app.closing.get() && app.browser.engine().devtools_closed_recently() {
+                    debug!("refusing the window close that follows closing DevTools");
+                    return 0;
+                }
+                if !app.closing.get() {
+                    if app.session.as_ref().is_some_and(SessionFile::page_state_on) {
+                        // Snapshot open tabs first (the tick task does
+                        // it, then closes the window again).
+                        if !app.quit_asked.replace(true) {
+                            kick_quit();
+                        }
                         return 0;
                     }
+                    app.save_session(true);
                 }
-                if !CLOSING.get() {
-                    if let Some(app) = app.as_ref() {
-                        if app.session.as_ref().is_some_and(SessionFile::page_state_on) {
-                            // Snapshot open tabs first (the tick task does
-                            // it, then closes the window again).
-                            if !app.quit_asked.replace(true) {
-                                kick_quit();
-                            }
-                            return 0;
-                        }
-                        app.save_session(true);
-                    }
-                }
-                CLOSING.set(true);
-                let Some(app) = app.as_ref() else { return 1 };
+                app.closing.set(true);
                 // Repeated by the tick task until every browser is ready.
                 let tabs_ready = app.browser.engine().try_close_all();
                 let mut ui_ready = true;
@@ -1873,12 +1961,11 @@ wrap_window_delegate! {
         }
 
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
-            APP.with(|a| {
-                if let Ok(mut app) = a.try_borrow_mut() {
-                    app.take();
-                }
-            });
-            quit_message_loop();
+            if self.private {
+                info!("private window closed; its profile is discarded");
+            }
+            DESTROYED.with(|d| d.borrow_mut().push(self.key));
+            remove_destroyed();
         }
     }
 }
@@ -1922,14 +2009,9 @@ wrap_browser_view_delegate! {
             let (Some(view), 0) = (popup_browser_view, is_devtools) else { return 0 };
             let Some(name) = self.shared.take_ui_popup() else { return 0 };
             let view = view.clone();
-            APP.with(|a| match a.try_borrow_mut() {
-                Ok(mut app) => {
-                    if let Some(app) = app.as_mut() {
-                        app.attach_ui_child(&name, view);
-                    }
-                }
-                Err(_) => error!(name, "UI view arrived while the shell was busy"),
-            });
+            if with_shell(self.shared.window(), |app| app.attach_ui_child(&name, view)).is_none() {
+                error!(name, "UI view arrived while the shell was busy");
+            }
             1
         }
     }
@@ -1971,13 +2053,44 @@ wrap_task! {
         fn execute(&self) {
             CORNERS_PENDING.with(|p| p.set(false));
             APP.with(|cell| {
-                if let Ok(app) = cell.try_borrow() {
-                    if let Some(app) = app.as_ref() {
+                if let Ok(shells) = cell.try_borrow() {
+                    for app in shells.iter() {
                         app.place_corners();
                     }
                 }
             });
         }
+    }
+}
+
+wrap_task! {
+    struct OpenWindowTask {
+        private: bool,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            create_window(self.private);
+        }
+    }
+}
+
+/// Drop the shells of destroyed windows (deferred while `APP` is busy), and
+/// quit once the last window is gone.
+fn remove_destroyed() {
+    let empty = APP.with(|cell| {
+        let Ok(mut shells) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let gone = DESTROYED.with(|d| std::mem::take(&mut *d.borrow_mut()));
+        if gone.is_empty() {
+            return false;
+        }
+        shells.retain(|s| !gone.contains(&s.key));
+        shells.is_empty()
+    });
+    if empty {
+        quit_message_loop();
     }
 }
 
@@ -1989,33 +2102,39 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
-            // Returns the window to close, if any, so that `Window::close` (which
+            remove_destroyed();
+            // Returns the windows to close, so that `Window::close` (which
             // calls `can_close` synchronously) runs after the borrow has ended.
             let (alive, close, quitting) = APP.with(|cell| match cell.try_borrow_mut() {
-                Ok(mut app) => match app.as_mut() {
-                    Some(app) => {
-                        let mut quitting = false;
-                        if (app.close_requested || app.quit_asked.get()) && !CLOSING.get() {
+                Ok(mut shells) => {
+                    let mut close = Vec::new();
+                    let mut quitting = false;
+                    for app in shells.iter_mut() {
+                        if (app.close_requested || app.quit_asked.get()) && !app.closing.get() {
                             if app.quit_snapshots_done() {
                                 app.save_session(true);
-                                CLOSING.set(true);
+                                app.closing.set(true);
                             } else {
                                 quitting = true;
                             }
-                        } else if !CLOSING.get() {
+                        } else if !app.closing.get() {
                             app.tick();
                         }
-                        (true, CLOSING.get().then(|| app.window.clone()), quitting)
+                        if app.closing.get() {
+                            close.push(app.window.clone());
+                        }
                     }
-                    None => (false, None, false),
-                },
+                    (!shells.is_empty(), close, quitting)
+                }
                 // Busy (re-entered from a CEF callback): skip this tick.
-                Err(_) => (true, None, false),
+                Err(_) => (true, Vec::new(), false),
             });
-            if let Some(window) = close {
+            for window in &close {
                 window.close();
-            } else {
-                drain_ui_inbox();
+            }
+            drain_ui_inbox();
+            if self.repeat && !alive {
+                TICKING.with(|t| t.set(false));
             }
             if alive && (self.repeat || quitting) {
                 let mut task = TickTask::new(self.repeat);
@@ -2028,7 +2147,36 @@ wrap_task! {
 
 #[cfg(test)]
 mod tests {
-    use super::{data_url, merge_features};
+    use super::{Config, ContentStyle, Policy, data_url, merge_features};
+
+    fn config() -> Config {
+        Config {
+            urls: vec!["https://a.example/".into()],
+            session: Some("session.json".into()),
+            page_state_key: Some(rb_vault::Key::generate()),
+            home: "https://home.example/".into(),
+            style: ContentStyle::Alloy,
+            privacy: None,
+            scenario: None,
+            scenario_out: String::new(),
+            policy: Policy::default(),
+        }
+    }
+
+    #[test]
+    fn private_windows_get_no_session_urls_or_key() {
+        let mut c = config();
+        let private = c.for_window(true);
+        assert!(private.urls.is_empty() && private.session.is_none());
+        assert!(private.page_state_key.is_none());
+        // The private window took nothing from the main window's share.
+        let main = c.for_window(false);
+        assert_eq!(main.urls.len(), 1);
+        assert!(main.session.is_some() && main.page_state_key.is_some());
+        // The command line's URLs and session go to one window only.
+        let again = c.for_window(false);
+        assert!(again.urls.is_empty() && again.session.is_none());
+    }
 
     #[test]
     fn data_url_escapes_markup() {

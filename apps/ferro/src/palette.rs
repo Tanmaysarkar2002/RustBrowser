@@ -78,6 +78,7 @@ pub enum Cmd {
     DevTools,
     NewGroup,
     NewWorkspace,
+    NewPrivateWindow,
 }
 
 struct CommandSpec {
@@ -155,6 +156,12 @@ const COMMANDS: &[CommandSpec] = &[
         keywords: "workspace space create profile",
         hint: "",
     },
+    CommandSpec {
+        cmd: Cmd::NewPrivateWindow,
+        key: "new_private_window",
+        keywords: "private incognito window forget",
+        hint: "Ctrl ⇧ N",
+    },
 ];
 
 impl CommandSpec {
@@ -191,6 +198,7 @@ impl CommandSpec {
             }
             Cmd::NewGroup if tab && !ctx.active_pinned => "Add tab to a new group",
             Cmd::NewWorkspace => "New workspace",
+            Cmd::NewPrivateWindow => "New private window",
             _ => return None,
         })
     }
@@ -470,6 +478,7 @@ mod tests {
     fn finds_commands_by_name_and_keyword() {
         assert_eq!(results("devt", &ctx())[0].id, "cmd:devtools");
         assert_eq!(results("inspect", &ctx())[0].id, "cmd:devtools");
+        assert_eq!(results("incognito", &ctx())[0].id, "cmd:new_private_window");
         assert_eq!(results("pin", &ctx())[0].title, "Pin tab");
         assert_eq!(results("sleep", &ctx())[0].id, "cmd:sleep_others");
         assert!(

@@ -10,6 +10,7 @@
     --ground: #E9E8E4; --surface: #FFFFFF; --ink: #2A2A28; --ink-2: #5F5E5A; --ink-3: #A3A19B;
     --accent: #3B5BDB; --accent-ink: #2B44A8; --accent-soft: #E6EBFB;
   }
+  body.private { --ground: #E4E0EE; --accent: #6741D9; --accent-ink: #5032B0; --accent-soft: #ECE6FA; }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body {
@@ -79,6 +80,7 @@
 
   window.rb = {
     render(s) {
+      document.body.classList.toggle('private', !!s.private);
       $('back').disabled = !s.can_back;
       $('forward').disabled = !s.can_forward;
       $('reload').disabled = s.active == null;

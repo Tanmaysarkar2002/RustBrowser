@@ -64,7 +64,12 @@ pub enum Shortcut {
     /// History, handled by the app so sleeping tabs keep theirs (Alt+Left/Right).
     Back,
     Forward,
+    /// Open a private window (Ctrl+Shift+N).
+    NewPrivateWindow,
 }
+
+/// Which window a `Shared` belongs to; passed to its callbacks.
+pub type WindowKey = u32;
 
 /// A CDP reply: (success, body).
 type CdpReply = (bool, Vec<u8>);
@@ -73,17 +78,18 @@ type CdpReply = (bool, Vec<u8>);
 pub struct Shared {
     events: Mutex<Vec<EngineEvent>>,
     privacy: Option<Arc<PrivacyEngine>>,
+    window: WindowKey,
     /// Called on the UI thread when the user presses a browser shortcut.
-    on_shortcut: fn(Shortcut),
+    on_shortcut: fn(WindowKey, Shortcut),
     /// Browsers created and not yet closed (tabs and UI). Window shutdown waits
     /// for zero: CEF may still return a host for a browser that is closing.
     live: AtomicUsize,
     /// Set by `try_close_all`: from then on `do_close` lets CEF close the window.
     shutting_down: AtomicBool,
     /// Called on the UI thread with each message the browser UI page sends.
-    on_ui_message: fn(&str),
+    on_ui_message: fn(WindowKey, &str),
     /// Called on the UI thread when a reply in `awaited` arrives.
-    on_reply: fn(),
+    on_reply: fn(WindowKey),
     /// Requests blocked per tab since its last main-frame navigation.
     blocked: Mutex<HashMap<TabId, u32>>,
     /// When we last closed a docked DevTools (see `CefEngine::close_devtools`).
@@ -108,12 +114,14 @@ impl std::fmt::Debug for Shared {
 
 impl Shared {
     pub fn new(
+        window: WindowKey,
         privacy: Option<Arc<PrivacyEngine>>,
-        on_shortcut: fn(Shortcut),
-        on_ui_message: fn(&str),
-        on_reply: fn(),
+        on_shortcut: fn(WindowKey, Shortcut),
+        on_ui_message: fn(WindowKey, &str),
+        on_reply: fn(WindowKey),
     ) -> Arc<Self> {
         Arc::new(Self {
+            window,
             events: Mutex::new(Vec::new()),
             privacy,
             on_shortcut,
@@ -144,6 +152,11 @@ impl Shared {
 
     /// The name of the next UI child view being created (see
     /// [`UI_POPUP_PREFIX`]), oldest first.
+    /// The window this belongs to.
+    pub fn window(&self) -> WindowKey {
+        self.window
+    }
+
     pub fn take_ui_popup(&self) -> Option<String> {
         self.ui_popups
             .lock()
@@ -210,6 +223,8 @@ pub struct CefEngine {
     /// Views whose browser is closing: they stay in the hierarchy (hidden)
     /// until CEF reports the browser closed, or for `CLOSE_GRACE`.
     closing: Vec<(TabId, BrowserView, Instant)>,
+    /// A private window's in-memory profile; `None` uses the main profile.
+    request_context: Option<RequestContext>,
 }
 
 /// How long a closing browser keeps its view. Removing the view in the same
@@ -252,9 +267,29 @@ impl std::fmt::Debug for CefEngine {
 
 impl CefEngine {
     /// `content` must already be in a window and use a fill layout.
-    pub fn new(content: Panel, dock: Panel, shared: Arc<Shared>, style: ContentStyle) -> Self {
+    /// `private`: the window's tabs get an off-the-record profile of their
+    /// own, kept in memory: no cookies, storage, cache or history reach the
+    /// disk, and nothing is shared with other windows (ADR 0010). If CEF
+    /// cannot make one, this returns `None` rather than fall back to the
+    /// main profile.
+    pub fn new(
+        content: Panel,
+        dock: Panel,
+        shared: Arc<Shared>,
+        style: ContentStyle,
+        private: bool,
+    ) -> Option<Self> {
+        let request_context = if private {
+            // An empty cache path makes an incognito context (CEF docs on
+            // `cef_request_context_settings_t::cache_path`).
+            let settings = RequestContextSettings::default();
+            debug_assert!(settings.cache_path.to_string().is_empty());
+            Some(request_context_create_context(Some(&settings), None)?)
+        } else {
+            None
+        };
         dock.set_visible(0);
-        Self {
+        Some(Self {
             content,
             dock,
             visible_tab: None,
@@ -267,7 +302,13 @@ impl CefEngine {
             discarding: HashMap::new(),
             saved_history: HashMap::new(),
             closing: Vec::new(),
-        }
+            request_context,
+        })
+    }
+
+    /// The window's tabs use an in-memory profile.
+    pub fn is_private(&self) -> bool {
+        self.request_context.is_some()
     }
 
     fn browser(&self, tab: TabId) -> Result<Browser, EngineError> {
@@ -899,12 +940,14 @@ impl Engine for CefEngine {
                 let mut client = TabClient::new(tab, self.shared.clone());
                 let mut delegate =
                     ContentViewDelegate::new(self.style.runtime_style(), tab, self.dock.clone());
+                // A reference-counted handle: the clone is the same profile.
+                let mut request_context = self.request_context.clone();
                 let bv = browser_view_create(
                     Some(&mut client),
                     Some(&CefString::from(url.as_str())),
                     Some(&BrowserSettings::default()),
                     None,
-                    None,
+                    request_context.as_mut(),
                     Some(&mut delegate),
                 )
                 .ok_or_else(|| {
@@ -1045,7 +1088,7 @@ wrap_dev_tools_message_observer! {
                 // what the user typed.
                 *slot = Some((success != 0, result.unwrap_or_default().to_vec()));
                 drop(awaited);
-                (self.shared.on_reply)();
+                (self.shared.on_reply)(self.shared.window);
                 return;
             }
             let text = result.map(String::from_utf8_lossy).unwrap_or_default();
@@ -1342,7 +1385,7 @@ wrap_display_handler! {
             let Some(message) = message.map(|m| m.to_string()) else { return 0 };
             match message.strip_prefix(UI_MESSAGE_PREFIX) {
                 Some(body) => {
-                    (self.shared.on_ui_message)(body);
+                    (self.shared.on_ui_message)(self.shared.window, body);
                     1 // handled: keep it out of the log
                 }
                 None => 0,
@@ -1563,7 +1606,7 @@ wrap_keyboard_handler! {
             }
             match shortcut_for(event.modifiers, event.windows_key_code) {
                 Some(s) => {
-                    (self.shared.on_shortcut)(s);
+                    (self.shared.on_shortcut)(self.shared.window, s);
                     1
                 }
                 None => 0,
@@ -1640,6 +1683,7 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
         (0x4C, false) => Some(Shortcut::FocusAddress), // L
         (0x49, true) => Some(Shortcut::DevTools),      // Shift+I
         (0x4B, false) => Some(Shortcut::CommandBar),   // K
+        (0x4E, true) => Some(Shortcut::NewPrivateWindow), // Shift+N
         (0x21, true) => Some(Shortcut::MoveTabUp),     // Shift+PageUp
         (0x22, true) => Some(Shortcut::MoveTabDown),   // Shift+PageDown
         (0x39, false) => Some(Shortcut::Workspace(None)), // 9
@@ -1680,6 +1724,11 @@ mod tests {
             shortcut_for(EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN, 0x49),
             Some(Shortcut::DevTools)
         );
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN, 0x4E),
+            Some(Shortcut::NewPrivateWindow)
+        );
+        assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x4E), None);
         assert_eq!(shortcut_for(0, 0x54), None);
         assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x41), None);
     }

@@ -106,6 +106,13 @@ const state = (o = {}) => ({
   await p.keyboard.press('ArrowUp');
   await p.keyboard.press('Enter');
   check('keyboard collapse', last() === JSON.stringify({ cmd: 'collapse_group', group: 10, collapsed: true }));
+  // Private window: badge and note, and the main window shows neither.
+  check('no private badge in the main window', !(await p.locator('#private-badge').isVisible()));
+  await p.evaluate((s) => rb.render(s), state({ private: true }));
+  check('private badge and note', await p.locator('#private-badge').isVisible() && await p.locator('#private-note').isVisible());
+  check('private tint', await p.evaluate(() => getComputedStyle(document.body).backgroundColor) === 'rgb(228, 224, 238)');
+  await p.evaluate((s) => rb.render(s), state());
+  check('main window again', !(await p.locator('#private-badge').isVisible()));
   await b.close();
   if (failed) process.exitCode = 1;
 })();
