@@ -45,7 +45,51 @@ pub struct UiState {
     /// The window was asked to close while this many downloads still run:
     /// the toolbar asks whether to close anyway.
     pub close_warning: Option<usize>,
+    /// The active page is bookmarked; `None` when it cannot be (not a web
+    /// page): the star hides.
+    pub bookmarked: Option<bool>,
 }
+
+/// What the library page renders.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiLibraryPage {
+    /// A private window: no history to show (it records none).
+    pub private: bool,
+    pub view: LibraryView,
+    /// History and bookmarks are saved (encrypted) across restarts.
+    pub saved: bool,
+    /// The search the lists answer, as the page sent it.
+    pub q: String,
+    /// Newest first; at most `LIBRARY_LIMIT`.
+    pub history: Vec<UiPage>,
+    /// Entries in the whole history.
+    pub history_total: usize,
+    pub bookmarks: Vec<UiBookmark>,
+}
+
+/// A history entry.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiPage {
+    pub url: String,
+    pub title: String,
+    pub host: String,
+    /// Seconds since the Unix epoch.
+    pub time: u64,
+    pub visits: u32,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiBookmark {
+    pub id: u64,
+    pub url: String,
+    pub title: String,
+    pub host: String,
+    /// Seconds since the Unix epoch.
+    pub added: u64,
+}
+
+/// The most entries a library list sends; older ones are found by search.
+pub const LIBRARY_LIMIT: usize = 300;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct UiDownload {
@@ -291,7 +335,7 @@ pub enum UiCommand {
     /// Forget finished downloads in the sidebar; they stay in the history.
     ClearDownloads,
     /// Forget every finished download in the history; the files stay.
-    ClearHistory,
+    ClearDownloadHistory,
     /// Open or close the downloads page.
     Downloads,
     DownloadsClose,
@@ -304,6 +348,42 @@ pub enum UiCommand {
     CloseWarning {
         close: bool,
     },
+    /// Bookmark the active page, or remove its bookmark (the toolbar star).
+    Bookmark,
+    /// Open the library page on a view, or close it if it shows that view.
+    Library {
+        view: LibraryView,
+    },
+    LibraryClose,
+    /// The library page's search text changed.
+    LibraryQuery {
+        q: String,
+    },
+    /// Open a history entry or bookmark in a new tab.
+    LibraryOpen {
+        url: String,
+    },
+    HistoryRemove {
+        url: String,
+    },
+    /// Forget the whole browsing history (the page asks first).
+    HistoryClear,
+    BookmarkRemove {
+        id: u64,
+    },
+    BookmarkRename {
+        id: u64,
+        title: String,
+    },
+}
+
+/// The library page's two lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryView {
+    #[default]
+    History,
+    Bookmarks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -610,11 +690,30 @@ mod tests {
             downloads_open: false,
             prompt: None,
             close_warning: None,
+            bookmarked: Some(false),
         };
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains(r#""state":"active""#));
         // Titles are page-controlled; the page renders them with textContent.
         assert!(json.contains(r#""title":"</script><b>""#));
+    }
+
+    #[test]
+    fn library_commands_parse() {
+        assert_eq!(
+            parse_command(r#"{"cmd":"library","view":"bookmarks"}"#).unwrap(),
+            UiCommand::Library {
+                view: LibraryView::Bookmarks
+            }
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"bookmark_rename","id":3,"title":"x"}"#).unwrap(),
+            UiCommand::BookmarkRename {
+                id: 3,
+                title: "x".into()
+            }
+        );
+        assert!(parse_command(r#"{"cmd":"library","view":"cookies"}"#).is_err());
     }
 
     #[test]

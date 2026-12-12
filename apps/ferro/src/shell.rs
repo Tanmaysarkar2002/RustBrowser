@@ -2,6 +2,7 @@
 
 use crate::corners::{self, Corner};
 use crate::downloads::DownloadStore;
+use crate::library::Library;
 use crate::palette::{self, Action, Cmd};
 use crate::scenario::Scenario;
 use crate::ui::{self, UiCommand, UiGroup, UiMemory, UiState, UiTab, UiWorkspace};
@@ -31,6 +32,7 @@ const SIDEBAR_HTML: &str = include_str!("ui/sidebar.html");
 const TOOLBAR_HTML: &str = include_str!("ui/toolbar.html");
 const PALETTE_HTML: &str = include_str!("ui/palette.html");
 const DOWNLOADS_HTML: &str = include_str!("ui/downloads.html");
+const LIBRARY_HTML: &str = include_str!("ui/library.html");
 const PALETTE_WIDTH: i32 = 620;
 /// Gap between the toolbar and the command bar.
 const PALETTE_TOP: i32 = 28;
@@ -147,6 +149,8 @@ struct Shell {
     /// The downloads page: a UI view over the tab content, hidden until
     /// opened (Ctrl+J, the toolbar button, the command bar).
     downloads_page: Option<DownloadsPage>,
+    /// History and bookmarks (Ctrl+H, Ctrl+Shift+O): like the downloads page.
+    library_page: Option<LibraryPage>,
     /// This window's downloads and their history.
     downloads: DownloadStore,
     /// The window was asked to close with downloads running: the toolbar
@@ -241,6 +245,17 @@ struct DownloadsPage {
     /// The history revision and "ask where to save" setting the page shows;
     /// `None` sends the next state whatever it is.
     shown: Option<(u64, bool)>,
+}
+
+/// The history and bookmarks page.
+struct LibraryPage {
+    page: OverlayPage,
+    view: ui::LibraryView,
+    /// The search box's text.
+    q: String,
+    /// The library revision, view and search the page shows; `None` sends
+    /// the next state whatever it is.
+    shown: Option<(u64, ui::LibraryView, String)>,
 }
 
 /// What a user command can fail with. Logged, not shown.
@@ -350,6 +365,11 @@ pub fn run() -> ExitCode {
     ) {
         warn!(error = %e, "could not set privacy preferences");
     }
+    match crate::profile_prefs::remove_plaintext_history(std::path::Path::new(&profile_dir())) {
+        Ok(0) => {}
+        Ok(n) => info!(files = n, "removed Chromium's plaintext history"),
+        Err(e) => warn!(error = %e, "could not remove Chromium's plaintext history"),
+    }
 
     let config = read_config(&cmd_line);
     CONFIG.with(|c| *c.borrow_mut() = Some(config));
@@ -423,6 +443,15 @@ fn read_config(cmd_line: &CommandLine) -> Config {
         }
         _ => None,
     };
+    // History and bookmarks are sealed with the same key, next to the
+    // session; without one they stay in memory for this run.
+    if let (Some(dir), Some(key)) = (
+        session.as_deref().and_then(std::path::Path::parent),
+        &page_state_key,
+    ) {
+        let library = crate::library::Library::load(dir, key.clone());
+        crate::library::with(|l| *l = library);
+    }
     let scenario_out = Some(switch(cmd_line, "scenario-out"))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "scenario-report.md".into());
@@ -497,9 +526,18 @@ impl Shell {
         Millis(u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX))
     }
 
+    /// Take the engine's events; a normal window's visits go to the history.
+    fn pump(&mut self) {
+        let pages = self.browser.pump_events(self.now());
+        if !self.private && !pages.is_empty() && self.scenario.is_none() {
+            crate::library::with(|l| l.record(&pages));
+        }
+    }
+
     /// Save the session if it changed: at most every `SESSION_SAVE_INTERVAL`,
     /// or right away with `now`. Takes `&self` so `can_close` can call it.
     fn save_session(&self, now: bool) {
+        crate::library::with(|l| l.save_history(now));
         let Some(file) = &self.session else { return };
         let tabs = self.browser.tabs();
         let mut session = rb_session::capture(tabs, self.workspace);
@@ -566,7 +604,6 @@ impl Shell {
         {
             return true;
         }
-        let now = self.now();
         match self.quit_deadline {
             None => {
                 let started = self.browser.engine_mut().snapshot_open_tabs();
@@ -575,7 +612,7 @@ impl Shell {
                 started == 0 && self.browser.engine().snapshots_pending() == 0
             }
             Some(deadline) => {
-                self.browser.pump_events(now);
+                self.pump();
                 let pending = self.browser.engine().snapshots_pending();
                 if pending > 0 && Instant::now() >= deadline {
                     warn!(pending, "closing without the last snapshots");
@@ -657,10 +694,42 @@ impl Shell {
         }
     }
 
-    fn palette_context(&self) -> palette::Context {
+    /// What the command bar knows, with the bookmarks and history pages
+    /// matching `q` (no history in a private window).
+    fn palette_context(&self, q: &str) -> palette::Context {
         let tabs = self.browser.tabs();
         let active = self.active();
         let active_tab = active.and_then(|id| tabs.tab(id).ok());
+        let active_url = active_tab.map_or("", |t| t.url.as_str());
+        let active_web = rb_core::url::is_web(active_url);
+        let query = rb_session::search::Query::new(q);
+        let pages = if query.is_empty() {
+            Vec::new()
+        } else {
+            crate::library::with(|l| {
+                let page = |bookmark, title: &str, url: &str| palette::PalettePage {
+                    bookmark,
+                    title: title.to_owned(),
+                    url: url.to_owned(),
+                };
+                let mut pages: Vec<_> = l
+                    .bookmarks
+                    .search(&query, 3)
+                    .into_iter()
+                    .map(|b| page(true, &b.title, &b.url))
+                    .collect();
+                if !self.private {
+                    let now = crate::library::now_secs();
+                    pages.extend(
+                        l.history
+                            .suggest(&query, now, 4)
+                            .into_iter()
+                            .map(|e| page(false, &e.title, &e.url)),
+                    );
+                }
+                pages
+            })
+        };
         let (can_back, can_forward) =
             active.map_or((false, false), |id| self.browser.engine().history_state(id));
         palette::Context {
@@ -691,6 +760,9 @@ impl Shell {
             active_pinned: active_tab.is_some_and(|t| t.pinned),
             active_keep_awake: active_tab.is_some_and(|t| t.signals.keep_awake),
             devtools_open: active_tab.is_some_and(|t| t.signals.devtools_attached),
+            active_web,
+            active_bookmarked: active_web && crate::library::with(|l| l.is_bookmarked(active_url)),
+            pages,
         }
     }
 
@@ -704,8 +776,12 @@ impl Shell {
     fn place_overlays(&self) {
         self.place_corners();
         self.place_palette();
+        let page = self.page_rect();
         if let Some(p) = &self.downloads_page {
-            p.page.overlay.set_bounds(Some(&self.page_rect()));
+            p.page.overlay.set_bounds(Some(&page));
+        }
+        if let Some(p) = &self.library_page {
+            p.page.overlay.set_bounds(Some(&page));
         }
     }
 
@@ -857,7 +933,7 @@ impl Shell {
     }
 
     fn palette_query(&self, q: &str) {
-        let items = palette::results(q, &self.palette_context());
+        let items = palette::results(q, &self.palette_context(q));
         let code = format!(
             "rb.results({}, {})",
             serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()),
@@ -867,7 +943,7 @@ impl Shell {
     }
 
     fn palette_run(&mut self, id: &str, q: &str) -> CmdResult {
-        let Some(action) = palette::resolve(id, q, &self.palette_context()) else {
+        let Some(action) = palette::resolve(id, q, &self.palette_context(q)) else {
             return Err(format!("stale command bar entry {id}").into());
         };
         self.close_palette(false);
@@ -892,6 +968,9 @@ impl Shell {
             Cmd::DevTools => Shortcut::DevTools,
             Cmd::NewPrivateWindow => Shortcut::NewPrivateWindow,
             Cmd::Downloads => Shortcut::Downloads,
+            Cmd::History => Shortcut::History,
+            Cmd::Bookmarks => Shortcut::Bookmarks,
+            Cmd::ToggleBookmark => Shortcut::Bookmark,
             Cmd::Back => Shortcut::Back,
             Cmd::Forward => Shortcut::Forward,
             Cmd::NewWorkspace => return self.new_workspace(),
@@ -939,6 +1018,7 @@ impl Shell {
         self.sync_downloads(&live);
         self.push_ui(&live);
         self.push_downloads_page();
+        self.push_library_page();
     }
 
     /// Fold the engine's downloads into the history, and save it when one
@@ -987,6 +1067,7 @@ impl Shell {
 
     fn open_downloads_page(&mut self) {
         self.close_palette(false);
+        self.close_library_page(false);
         let bounds = self.page_rect();
         let Some(p) = self.downloads_page.as_mut() else {
             return;
@@ -1005,6 +1086,81 @@ impl Shell {
         if self.downloads_page.as_mut().is_some_and(|p| p.page.hide()) {
             self.focus_active();
         }
+    }
+
+    /// Send the library page its state if it is open and something it
+    /// shows changed.
+    fn push_library_page(&mut self) {
+        let Some(p) = &self.library_page else {
+            return;
+        };
+        let version = (crate::library::with(|l| l.revision()), p.view, p.q.clone());
+        if !p.page.open || p.shown.as_ref() == Some(&version) {
+            return;
+        }
+        let state = crate::library::with(|l| l.page(p.view, &p.q, self.private));
+        let json = serde_json::to_string(&state).unwrap_or_default();
+        // Titles and URLs are rendered as text.
+        p.page.run(&format!("window.rb && rb.render({json});"));
+        if let Some(p) = self.library_page.as_mut() {
+            p.shown = Some(version);
+        }
+    }
+
+    /// Open the library at `view`; close it if it is already open there.
+    fn toggle_library_page(&mut self, view: ui::LibraryView) {
+        match self.library_page.as_ref().map(|p| (p.page.open, p.view)) {
+            Some((true, v)) if v == view => self.close_library_page(true),
+            Some(_) => self.open_library_page(view),
+            None => {}
+        }
+    }
+
+    fn open_library_page(&mut self, view: ui::LibraryView) {
+        self.close_palette(false);
+        if self.downloads_page.as_mut().is_some_and(|p| p.page.hide()) {
+            debug!("downloads page closed for the library");
+        }
+        let bounds = self.page_rect();
+        let Some(p) = self.library_page.as_mut() else {
+            return;
+        };
+        let was_open = p.page.open;
+        if p.view != view || !was_open {
+            p.q.clear();
+        }
+        p.view = view;
+        p.page.show(&bounds);
+        self.push_library_page();
+        if let Some(p) = &self.library_page {
+            p.page.run("rb.open()");
+        }
+    }
+
+    fn close_library_page(&mut self, refocus: bool) {
+        if self.library_page.as_mut().is_some_and(|p| p.page.hide()) && refocus {
+            self.focus_active();
+        }
+    }
+
+    /// Bookmark the active page, or remove its bookmark.
+    fn toggle_bookmark(&mut self) {
+        let Some(t) = self
+            .active()
+            .and_then(|id| self.browser.tabs().tab(id).ok())
+        else {
+            return;
+        };
+        if !rb_core::url::is_web(&t.url) {
+            return;
+        }
+        let title = if t.title == t.url {
+            ""
+        } else {
+            t.title.as_str()
+        };
+        let on = crate::library::with(|l| l.toggle_bookmark(&t.url, title));
+        info!(bookmarked = on, "bookmark");
     }
 
     /// Act on history entry `id`, from the sidebar or the downloads page.
@@ -1123,6 +1279,9 @@ impl Shell {
             private: self.private,
             active: active.map(|id| id.0),
             url: active_tab.map(|t| t.url.clone()).unwrap_or_default(),
+            bookmarked: active_tab
+                .filter(|t| rb_core::url::is_web(&t.url))
+                .map(|t| crate::library::with(|l| l.is_bookmarked(&t.url))),
             can_back,
             can_forward,
             blocked: active.map_or(0, |id| self.browser.engine().blocked_count(id)),
@@ -1184,6 +1343,7 @@ impl Shell {
             (1, "ferro-toolbar", TOOLBAR_HTML),
             (2, "ferro-palette", PALETTE_HTML),
             (3, "ferro-downloads", DOWNLOADS_HTML),
+            (4, "ferro-library", LIBRARY_HTML),
         ] {
             let html = serde_json::to_string(&html.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX))
                 .unwrap_or_default();
@@ -1216,6 +1376,10 @@ impl Shell {
                 true
             }
             "ferro-downloads" => self.downloads_page.as_mut().is_some_and(|p| {
+                p.shown = None;
+                p.page.attach(view)
+            }),
+            "ferro-library" => self.library_page.as_mut().is_some_and(|p| {
                 p.shown = None;
                 p.page.attach(view)
             }),
@@ -1260,7 +1424,7 @@ impl Shell {
                 }
             }
         }
-        self.browser.pump_events(self.now());
+        self.pump();
         self.refresh();
     }
 
@@ -1304,13 +1468,34 @@ impl Shell {
             }
             UiCommand::Download { id, action } => self.download_action(id, action)?,
             UiCommand::ClearDownloads => self.browser.engine().clear_downloads(),
-            UiCommand::ClearHistory => {
+            UiCommand::ClearDownloadHistory => {
                 for cef in self.downloads.clear() {
                     self.browser.engine().remove_download(cef);
                 }
                 self.downloads.save_if_dirty();
             }
             UiCommand::DownloadsClose => self.close_downloads_page(),
+            UiCommand::Bookmark => self.toggle_bookmark(),
+            UiCommand::Library { view } => self.toggle_library_page(view),
+            UiCommand::LibraryClose => self.close_library_page(true),
+            UiCommand::LibraryQuery { q } => {
+                if let Some(p) = self.library_page.as_mut() {
+                    p.q = q;
+                }
+            }
+            UiCommand::LibraryOpen { url } => {
+                if !rb_core::url::is_web(&url) {
+                    return Err("the library opens web pages only".into());
+                }
+                self.close_library_page(false);
+                self.open_tab(self.workspace, &url)?;
+            }
+            UiCommand::HistoryRemove { url } => crate::library::with(|l| l.remove_page(&url)),
+            UiCommand::HistoryClear => crate::library::with(Library::clear_history),
+            UiCommand::BookmarkRemove { id } => crate::library::with(|l| l.remove_bookmark(id)),
+            UiCommand::BookmarkRename { id, title } => {
+                crate::library::with(|l| l.rename_bookmark(id, &title));
+            }
             UiCommand::AskWhereToSave { on } => set_ask_where_to_save(on),
             UiCommand::CloseWarning { close } => {
                 self.close_warning.set(None);
@@ -1523,7 +1708,7 @@ impl Shell {
         if let Err(e) = self.shortcut(shortcut) {
             warn!(?shortcut, error = %e, "shortcut failed");
         }
-        self.browser.pump_events(self.now());
+        self.pump();
         self.refresh();
     }
 
@@ -1550,6 +1735,9 @@ impl Shell {
             (Shortcut::CommandBar, _) => self.toggle_palette(),
             (Shortcut::NewPrivateWindow, _) => open_private_window(),
             (Shortcut::Downloads, _) => self.toggle_downloads_page(),
+            (Shortcut::Bookmark, _) => self.toggle_bookmark(),
+            (Shortcut::History, _) => self.toggle_library_page(ui::LibraryView::History),
+            (Shortcut::Bookmarks, _) => self.toggle_library_page(ui::LibraryView::Bookmarks),
             (Shortcut::DevTools, Some(id)) => {
                 let open = self.browser.engine_mut().toggle_devtools(id)?;
                 info!(tab = %id, open, "devtools");
@@ -1584,8 +1772,8 @@ impl Shell {
     }
 
     fn tick(&mut self) {
+        self.pump();
         let now = self.now();
-        self.browser.pump_events(now);
         self.ticks += 1;
         if let Some(scenario) = self.scenario.as_mut() {
             if !scenario.tick(&mut self.browser, self.workspace, now) {
@@ -1980,6 +2168,12 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
     // Under the command bar, so Ctrl+K works over the downloads page.
     let downloads_page =
         OverlayPage::create(&window).map(|page| DownloadsPage { page, shown: None });
+    let library_page = OverlayPage::create(&window).map(|page| LibraryPage {
+        page,
+        view: ui::LibraryView::History,
+        q: String::new(),
+        shown: None,
+    });
     // A windowed CEF view cannot be transparent (only off-screen rendering
     // can), so the command bar's rounded corners get their backdrop from
     // `poll_backdrop`.
@@ -2032,6 +2226,7 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         quit_deadline: None,
         palette,
         downloads_page,
+        library_page,
         downloads,
         close_warning: Cell::new(None),
         corners,
@@ -2127,7 +2322,12 @@ const PRIVACY_SWITCHES: &[&str] = &[
 /// preconnects to the default search engine (www.google.com) every few
 /// seconds (PreconnectToSearch). The spellcheck dictionary download and
 /// network prediction are preferences: see `profile_prefs`.
-const PRIVACY_DISABLED_FEATURES: &str = "PreconnectToSearch,NetworkTimeServiceQuerying,AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimServerRequestOnIdentityChangeEnabled";
+///
+/// The segmentation platform keeps URL-keyed metrics of every page visited
+/// in a plaintext database (`segmentation_platform/ukm_db`), outside
+/// Ferro's encrypted history (ADR 0012); Ferro uses none of its results.
+/// Both spellings of its feature are listed: unknown names are ignored.
+const PRIVACY_DISABLED_FEATURES: &str = "PreconnectToSearch,NetworkTimeServiceQuerying,AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimServerRequestOnIdentityChangeEnabled,SegmentationPlatform,SegmentationPlatformFeature,SegmentationPlatformUkmEngine";
 
 /// Comma-separated feature lists `a` and `b` joined, without repeats.
 fn merge_features(a: &str, b: &str) -> String {

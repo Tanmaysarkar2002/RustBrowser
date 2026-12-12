@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>Library</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ground: #E9E8E4; --surface: #FFFFFF; --line: #ECEAE5; --ink: #2A2A28; --ink-2: #5F5E5A; --ink-3: #A3A19B;
+    --accent: #3B5BDB; --accent-ink: #2B44A8; --accent-soft: #E9EDFB; --danger: #B3372B; --danger-soft: #FBECEA;
+  }
+  body.private { --ground: #E4E0EE; --accent: #6741D9; --accent-ink: #5032B0; --accent-soft: #ECE6FA; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ground); }
+  body { font: 13px/1.4 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); }
+  /* The page card, with the same rounded corners as the tab it covers. */
+  .page { height: 100%; background: var(--surface); border-radius: 10px; overflow-y: auto; }
+  .inner { max-width: 760px; margin: 0 auto; padding: 28px 32px 40px; }
+  header { display: flex; align-items: center; gap: 14px; }
+  .views { flex: none; display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: #F1F0EC; }
+  .view { height: 30px; padding: 0 14px; border-radius: 8px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+  .view[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .search { flex: 1; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 10px; background: #F4F3F0; color: var(--ink-3); }
+  .search:focus-within { box-shadow: 0 0 0 2px var(--accent); background: var(--surface); }
+  .search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; font-size: 14px; color: var(--ink); }
+  button { font: inherit; border: 0; background: none; color: inherit; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .search input:focus-visible { outline: none; } /* the field's ring shows it */
+  .text-btn { flex: none; height: 32px; padding: 0 12px; border-radius: 8px; color: var(--accent-ink); font-weight: 550; }
+  .text-btn:hover { background: var(--accent-soft); }
+  .text-btn.danger { color: var(--danger); }
+  .text-btn.danger:hover { background: var(--danger-soft); }
+  [hidden] { display: none !important; }
+  .close { flex: none; width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--ink-2); }
+  .close:hover { background: #F2F1EE; }
+  .options { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 32px; margin: 12px 2px 6px; color: var(--ink-3); font-size: 12.5px; }
+  .confirm { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 13px; }
+  .day { margin: 22px 2px 6px; font-size: 12px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
+  .row { display: flex; align-items: center; gap: 4px; padding: 2px; border-radius: 12px; }
+  .row:hover, .row:focus-within { background: #F8F7F5; }
+  .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; padding: 8px; border-radius: 10px; text-align: left; }
+  .letter { flex: none; width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #1F1F1D; text-transform: uppercase; }
+  .info { flex: 1; min-width: 0; }
+  .name { font-size: 14px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rename { width: 100%; height: 28px; padding: 0 8px; border: 1px solid var(--accent); border-radius: 6px; font: inherit; font-size: 14px; color: var(--ink); }
+  .act { flex: none; width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--ink-2); opacity: 0; }
+  .row:hover .act, .row:focus-within .act, .act:focus-visible { opacity: 1; }
+  .act:hover { background: #EDECE8; color: var(--ink); }
+  .more { margin: 18px 2px; color: var(--ink-3); font-size: 12.5px; text-align: center; }
+  .empty { margin: 72px 0; text-align: center; color: var(--ink-3); }
+  .empty b { display: block; margin-bottom: 4px; font-size: 15px; color: var(--ink-2); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="page" id="page">
+  <div class="inner">
+    <header>
+      <div class="views" role="tablist" aria-label="Library">
+        <button class="view" role="tab" id="v-history" data-view="history">History</button>
+        <button class="view" role="tab" id="v-bookmarks" data-view="bookmarks">Bookmarks</button>
+      </div>
+      <label class="search">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="Search history">
+      </label>
+      <button class="close" id="close" aria-label="Close" title="Close (Esc)">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <div class="options">
+      <span id="note"></span>
+      <button class="text-btn danger" id="clear">Clear history</button>
+      <span class="confirm" id="confirm" hidden>
+        <span id="confirm-text"></span>
+        <button class="text-btn danger" id="clear-yes">Clear</button>
+        <button class="text-btn" id="clear-no">Cancel</button>
+      </span>
+    </div>
+    <div id="list" role="list"></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const PREFIX = '%RB_UI_PREFIX%';
+  const LIMIT = 300; // ui::LIBRARY_LIMIT
+  const send = (msg) => console.debug(PREFIX + JSON.stringify(msg));
+  const $ = (id) => document.getElementById(id);
+  let state = { view: 'history', private: false, saved: false, q: '', history: [], history_total: 0, bookmarks: [] };
+  let renaming = null; // the bookmark id being renamed
+  let confirming = false;
+
+  const ICONS = {
+    remove: '<path d="M6 6l12 12M18 6L6 18"/>',
+    rename: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
+    delete: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
+  };
+  const svg = (name) => '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
+
+  function dayLabel(t) {
+    const d = new Date(t * 1000), now = new Date();
+    const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const days = Math.round((start(now) - start(d)) / 864e5);
+    if (days === 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    return d.toLocaleDateString(undefined, { weekday: days < 7 ? 'long' : undefined, day: 'numeric', month: 'long', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+  }
+  const time = (t) => new Date(t * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const date = (t) => new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  // The command bar's letter colours.
+  const FAV_COLORS = ['#DCDAF5', '#D4E6D0', '#F3E7B8', '#F6D9C8', '#D6E4F0', '#EBD5E6'];
+  function favColor(host) {
+    let h = 0;
+    for (const c of host) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    return FAV_COLORS[h % FAV_COLORS.length];
+  }
+  // As in the sidebar and the command bar: for bare addresses use the title.
+  function letterOf(p) {
+    const isAddress = /^[\d.:\[\]]+$/.test(p.host) || p.host === 'localhost' || !p.host;
+    const m = (isAddress ? p.title : p.host).match(/[\p{L}\p{N}]/u);
+    return m ? m[0].toUpperCase() : '•';
+  }
+  const shortUrl = (url) => url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+
+  function button(cls, icon, label, onClick) {
+    const b = document.createElement('button');
+    b.className = cls;
+    b.dataset.action = icon;
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.innerHTML = svg(icon);
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  // One page: a button that opens it in a new tab, then its actions.
+  function row(p, metaText, key) {
+    const r = document.createElement('div');
+    r.className = 'row';
+    r.setAttribute('role', 'listitem');
+    r.dataset.key = key;
+    const open = document.createElement('button');
+    open.className = 'open';
+    open.title = p.url;
+    open.addEventListener('click', () => send({ cmd: 'library_open', url: p.url }));
+    const letter = document.createElement('span');
+    letter.className = 'letter';
+    letter.textContent = letterOf(p);
+    letter.style.background = favColor(p.host);
+    const info = document.createElement('span');
+    info.className = 'info';
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = p.title || shortUrl(p.url);
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = metaText;
+    info.append(name, meta);
+    open.append(letter, info);
+    r.append(open);
+    return r;
+  }
+
+  function historyRow(p) {
+    const visits = p.visits > 1 ? ` · ${p.visits} visits` : '';
+    const r = row(p, `${shortUrl(p.url)} · ${time(p.time)}${visits}`, 'h:' + p.url);
+    r.append(button('act', 'remove', 'Remove from history', () => send({ cmd: 'history_remove', url: p.url })));
+    return r;
+  }
+
+  function bookmarkRow(b) {
+    const r = row(b, `${shortUrl(b.url)} · added ${date(b.added)}`, 'b:' + b.id);
+    if (renaming === b.id) {
+      const input = document.createElement('input');
+      input.className = 'rename';
+      input.value = b.title;
+      input.setAttribute('aria-label', 'Bookmark name');
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          renaming = null;
+          send({ cmd: 'bookmark_rename', id: b.id, title: input.value });
+          draw();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          renaming = null;
+          draw();
+        }
+      });
+      input.addEventListener('blur', () => {
+        if (renaming === b.id) { renaming = null; send({ cmd: 'bookmark_rename', id: b.id, title: input.value }); }
+      });
+      const name = r.querySelector('.name');
+      name.replaceWith(input);
+      // A click in the field must not open the page.
+      input.addEventListener('click', (e) => e.stopPropagation());
+      requestAnimationFrame(() => { input.focus(); input.select(); });
+    }
+    r.append(
+      button('act', 'rename', 'Rename bookmark', () => { renaming = b.id; draw(); }),
+      button('act', 'delete', 'Delete bookmark', () => send({ cmd: 'bookmark_remove', id: b.id })),
+    );
+    return r;
+  }
+
+  function empty(title, text) {
+    const e = document.createElement('div');
+    e.className = 'empty';
+    const b = document.createElement('b');
+    b.textContent = title;
+    e.append(b, text);
+    return e;
+  }
+
+  function draw() {
+    const history = state.view === 'history';
+    const q = $('q').value.trim();
+    for (const v of document.querySelectorAll('.view')) {
+      const on = v.dataset.view === state.view;
+      v.setAttribute('aria-selected', String(on));
+      v.tabIndex = on ? 0 : -1;
+    }
+    $('q').placeholder = history ? 'Search history' : 'Search bookmarks';
+    $('q').setAttribute('aria-label', $('q').placeholder);
+    $('list').setAttribute('aria-label', history ? 'History' : 'Bookmarks');
+
+    const out = [];
+    if (history && state.private) {
+      out.push(empty('No history in a private window', 'Pages you visit here are not remembered.'));
+    } else if (history) {
+      let day = null;
+      for (const p of state.history) {
+        const label = dayLabel(p.time);
+        if (label !== day) {
+          day = label;
+          const h = document.createElement('div');
+          h.className = 'day';
+          h.textContent = label;
+          out.push(h);
+        }
+        out.push(historyRow(p));
+      }
+      if (!out.length) {
+        out.push(q ? empty('No matching pages', 'Try another word or site.')
+                   : empty('No history yet', 'Pages you visit appear here.'));
+      } else if (state.history.length >= LIMIT) {
+        const m = document.createElement('div');
+        m.className = 'more';
+        m.textContent = q ? `Showing the ${LIMIT} most recent matches.` : `Showing the ${LIMIT} most recent pages. Search to find older ones.`;
+        out.push(m);
+      }
+    } else {
+      for (const b of state.bookmarks) out.push(bookmarkRow(b));
+      if (!out.length) {
+        out.push(q ? empty('No matching bookmarks', 'Try another word or site.')
+                   : empty('No bookmarks yet', 'Press Ctrl+D or the star in the address field to bookmark a page.'));
+      }
+    }
+    // Keep keyboard focus on the same control across updates.
+    const focused = document.activeElement;
+    const focusedRow = focused && focused.closest && focused.closest('.row');
+    const keep = focusedRow && focused.tagName === 'BUTTON' && [focusedRow.dataset.key, focused.dataset.action || 'open'];
+    $('list').replaceChildren(...out);
+    if (keep) {
+      for (const r of $('list').querySelectorAll('.row')) {
+        if (r.dataset.key !== keep[0]) continue;
+        const again = keep[1] === 'open' ? r.querySelector('.open') : r.querySelector(`[data-action="${keep[1]}"]`);
+        if (again) again.focus();
+      }
+    }
+
+    const canClear = history && !state.private && state.history_total > 0;
+    if (!canClear) confirming = false;
+    $('clear').hidden = !canClear || confirming;
+    $('confirm').hidden = !confirming;
+    $('confirm-text').textContent = `Clear all ${state.history_total.toLocaleString()} pages from history?`;
+    $('note').hidden = confirming;
+    $('note').textContent = state.private && history ? ''
+      : state.saved ? 'Saved encrypted on this device.'
+      : 'Kept until Ferro closes.';
+  }
+
+  let sendTimer = 0;
+  function query() {
+    clearTimeout(sendTimer);
+    sendTimer = setTimeout(() => send({ cmd: 'library_query', q: $('q').value }), 60);
+  }
+  function setView(view) {
+    if (view === state.view) return;
+    send({ cmd: 'library', view });
+  }
+
+  window.rb = {
+    render(s) {
+      const viewChanged = s.view !== state.view;
+      state = s;
+      document.body.classList.toggle('private', !!s.private);
+      if (viewChanged) { renaming = null; confirming = false; }
+      // The shell clears the search when the view changes; otherwise the
+      // field is ahead of the state while typing.
+      if (viewChanged) $('q').value = s.q;
+      draw();
+    },
+    open() {
+      renaming = null;
+      confirming = false;
+      $('q').value = state.q || '';
+      draw();
+      $('q').focus();
+    },
+  };
+
+  for (const v of document.querySelectorAll('.view')) v.addEventListener('click', () => setView(v.dataset.view));
+  document.querySelector('.views').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const next = state.view === 'history' ? 'bookmarks' : 'history';
+      setView(next);
+      $('v-' + next).focus();
+    }
+  });
+  $('q').addEventListener('input', query);
+  $('clear').addEventListener('click', () => { confirming = true; draw(); $('clear-no').focus(); });
+  $('clear-no').addEventListener('click', () => { confirming = false; draw(); $('clear').focus(); });
+  $('clear-yes').addEventListener('click', () => { confirming = false; send({ cmd: 'history_clear' }); draw(); $('q').focus(); });
+  $('close').addEventListener('click', () => send({ cmd: 'library_close' }));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (confirming) { confirming = false; draw(); }
+      else if ($('q').value) { $('q').value = ''; send({ cmd: 'library_query', q: '' }); }
+      else send({ cmd: 'library_close' });
+    } else if ((e.key === 'f' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && document.activeElement.tagName !== 'INPUT')) {
+      e.preventDefault();
+      $('q').focus();
+    }
+  });
+  draw();
+})();
+</script>
+</body>
+</html>

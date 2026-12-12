@@ -7,7 +7,8 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 > - a live tab sidebar with pinned tabs and a right-click menu (pin, never sleep, close);
 > - workspaces and colour-coded, collapsible tab groups, with drag and drop ([ADR 0007](docs/adr/0007-groups-and-workspaces.md));
 > - session restore: tabs, pins and workspaces come back after a restart or crash, loading lazily ([ADR 0006](docs/adr/0006-session-file.md));
-> - a URL bar, and a Ctrl+K command bar that searches open tabs, opens addresses and runs commands;
+> - a URL bar, and a Ctrl+K command bar that searches open tabs, bookmarks and history, opens addresses and runs commands;
+> - browsing history (Ctrl+H) and bookmarks (Ctrl+D, Ctrl+Shift+O), saved encrypted. Chromium's own plaintext history files are turned off and deleted ([ADR 0012](docs/adr/0012-history-and-bookmarks.md));
 > - docked DevTools;
 > - ad blocking;
 > - downloads with safe, never-overwriting names, a downloads page (Ctrl+J) with search, pause, resume and retry, and an encrypted download history; camera, microphone and location prompts in the toolbar ([ADR 0011](docs/adr/0011-downloads-and-permissions.md));
@@ -29,7 +30,7 @@ An original design in the spirit of Dia's calm, sidebar-first browsing, built ar
 | `rb-core` | IDs, `Millis` (testable time), `TabState`, `Pressure` | no |
 | `rb-lifecycle` | Tab state machine + pure freeze/discard **planner** with property-tested safety rules | no |
 | `rb-tabs` | Tabs, groups, workspaces | no |
-| `rb-session` | Session save and restore | no |
+| `rb-session` | Session save and restore; encrypted stores for browsing history, bookmarks and downloads; search and ranking | no |
 | `rb-engine` | Engine-neutral `Engine` trait (commands in, events out) + a mock engine | no |
 | `rb-browser` | Coordinator: tab model + planner + engine, crash recovery | no |
 | `rb-privacy` | Ad/tracker blocking on Brave's `adblock` engine, hot-swappable lists, per-site shields | no |

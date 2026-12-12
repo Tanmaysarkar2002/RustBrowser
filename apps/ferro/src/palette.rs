@@ -35,6 +35,29 @@ pub struct Context {
     pub devtools_open: bool,
     /// Workspaces other than the current one: (id, name).
     pub other_workspaces: Vec<(u64, String)>,
+    /// The active tab shows a web page (so it can be bookmarked).
+    pub active_web: bool,
+    pub active_bookmarked: bool,
+    /// Bookmarks and history pages matching the query, best first, as the
+    /// shell found them (none in a private window for history).
+    pub pages: Vec<PalettePage>,
+}
+
+/// A bookmark or visited page offered for the query.
+#[derive(Clone)]
+pub struct PalettePage {
+    pub bookmark: bool,
+    pub title: String,
+    pub url: String,
+}
+
+impl std::fmt::Debug for PalettePage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Titles and URLs are browsing data: never in logs.
+        f.debug_struct("PalettePage")
+            .field("bookmark", &self.bookmark)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One entry, as the command bar page renders it.
@@ -81,6 +104,9 @@ pub enum Cmd {
     NewPrivateWindow,
     ForgetPermissions,
     Downloads,
+    History,
+    Bookmarks,
+    ToggleBookmark,
 }
 
 struct CommandSpec {
@@ -171,6 +197,24 @@ const COMMANDS: &[CommandSpec] = &[
         hint: "Ctrl J",
     },
     CommandSpec {
+        cmd: Cmd::History,
+        key: "history",
+        keywords: "visited pages recent",
+        hint: "Ctrl H",
+    },
+    CommandSpec {
+        cmd: Cmd::Bookmarks,
+        key: "bookmarks",
+        keywords: "favourites favorites saved",
+        hint: "Ctrl ⇧ O",
+    },
+    CommandSpec {
+        cmd: Cmd::ToggleBookmark,
+        key: "bookmark",
+        keywords: "star save favourite favorite",
+        hint: "Ctrl D",
+    },
+    CommandSpec {
         cmd: Cmd::ForgetPermissions,
         key: "forget_permissions",
         keywords: "permissions camera microphone location reset site",
@@ -215,6 +259,15 @@ impl CommandSpec {
             Cmd::NewPrivateWindow => "New private window",
             Cmd::ForgetPermissions if tab => "Forget permissions for this site",
             Cmd::Downloads => "Show downloads",
+            Cmd::History => "Show history",
+            Cmd::Bookmarks => "Show bookmarks",
+            Cmd::ToggleBookmark if ctx.active_web => {
+                if ctx.active_bookmarked {
+                    "Remove bookmark"
+                } else {
+                    "Bookmark this page"
+                }
+            }
             _ => return None,
         })
     }
@@ -247,6 +300,24 @@ fn tab_item(t: &PaletteTab) -> Item {
         hint: "Switch to tab".into(),
         host: ui::host_of(&t.url),
         icon: t.state,
+    }
+}
+
+fn page_item(p: &PalettePage) -> Item {
+    let url = ui::display_url(&p.url);
+    let (title, detail) = if p.title.is_empty() {
+        (url, String::new())
+    } else {
+        (p.title.clone(), url)
+    };
+    Item {
+        id: format!("url:{}", p.url),
+        kind: if p.bookmark { "bookmark" } else { "history" },
+        title,
+        detail,
+        hint: "New tab".into(),
+        host: ui::host_of(&p.url),
+        icon: if p.bookmark { "bookmark" } else { "history" },
     }
 }
 
@@ -318,6 +389,16 @@ pub fn results(query: &str, ctx: &Context) -> Vec<Item> {
             scored.push((score, 2, workspace_item(*id, name)));
         }
     }
+    // Already ranked by the library; an open tab for the same page wins.
+    let mut seen = std::collections::HashSet::new();
+    let pages = ctx
+        .pages
+        .iter()
+        .filter(|p| !ctx.tabs.iter().any(|t| t.url == p.url) && seen.insert(&p.url));
+    for (i, p) in pages.enumerate() {
+        let base = if p.bookmark { 32 } else { 28 };
+        scored.push((base - i32::try_from(i).unwrap_or(20), 3, page_item(p)));
+    }
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
 
     let mut items = Vec::with_capacity(MAX_ITEMS + 2);
@@ -364,6 +445,11 @@ pub fn resolve(id: &str, query: &str, ctx: &Context) -> Option<Action> {
             .iter()
             .any(|(id, _)| *id == n)
             .then_some(Action::Workspace(n));
+    }
+    if let Some(url) = id.strip_prefix("url:") {
+        // Only a page we offered, and only a web page.
+        return (rb_core::url::is_web(url) && ctx.pages.iter().any(|p| p.url == url))
+            .then(|| Action::Open(url.to_owned()));
     }
     if let Some(key) = id.strip_prefix("cmd:") {
         let spec = COMMANDS.iter().find(|c| c.key == key)?;
@@ -554,6 +640,43 @@ mod tests {
                 .any(|i| i.id == "cmd:new_workspace")
         );
         assert!(results("group", &c).iter().any(|i| i.id == "cmd:new_group"));
+    }
+
+    #[test]
+    fn bookmarks_and_history_open_in_a_new_tab() {
+        let mut c = ctx();
+        let page = |bookmark, title: &str, url: &str| PalettePage {
+            bookmark,
+            title: title.into(),
+            url: url.into(),
+        };
+        c.pages = vec![
+            page(true, "Ferris", "https://rustacean.net/"),
+            page(false, "Ferris again", "https://rustacean.net/"),
+            page(false, "Open already", "https://doc.rust-lang.org/book/"),
+            page(false, "Crates", "https://crates.io/"),
+        ];
+        let items = results("ferris", &c);
+        let pages: Vec<_> = items.iter().filter(|i| i.id.starts_with("url:")).collect();
+        assert_eq!(pages.len(), 2, "deduplicated, open tab skipped");
+        assert_eq!(pages[0].kind, "bookmark");
+        assert_eq!(pages[1].id, "url:https://crates.io/");
+        assert_eq!(
+            resolve("url:https://crates.io/", "ferris", &c),
+            Some(Action::Open("https://crates.io/".into()))
+        );
+        assert_eq!(resolve("url:https://evil.example/", "", &c), None);
+        c.pages.push(page(false, "x", "javascript:alert(1)"));
+        assert_eq!(resolve("url:javascript:alert(1)", "", &c), None);
+
+        // The shell gives only pages that match the query.
+        c.pages.clear();
+        assert!(!ids(&results("bookmark", &c)).contains(&"cmd:bookmark"));
+        c.active_web = true;
+        assert_eq!(results("bookmark", &c)[0].title, "Bookmark this page");
+        c.active_bookmarked = true;
+        assert_eq!(results("star", &c)[0].title, "Remove bookmark");
+        assert_eq!(results("history", &c)[0].id, "cmd:history");
     }
 
     #[test]

@@ -67,7 +67,7 @@ const page = (o = {}) => ({
   await p.click('#ask');
   check('ask msg', last() === JSON.stringify({ cmd: 'ask_where_to_save', on: true }));
   await p.click('#clear');
-  check('clear msg', last() === JSON.stringify({ cmd: 'clear_history' }));
+  check('clear msg', last() === JSON.stringify({ cmd: 'clear_download_history' }));
   check('saved note', (await p.locator('#note').textContent()).includes('saved encrypted'));
   await p.screenshot({ path: process.env.SHOT || '/dev/null' }).catch(() => {});
   await p.evaluate((s) => rb.render(s), page({ private: true, saved: false }));

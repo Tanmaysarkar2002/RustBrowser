@@ -229,7 +229,7 @@
   };
 
   $('q').addEventListener('input', draw);
-  $('clear').addEventListener('click', () => send({ cmd: 'clear_history' }));
+  $('clear').addEventListener('click', () => send({ cmd: 'clear_download_history' }));
   $('close').addEventListener('click', () => send({ cmd: 'downloads_close' }));
   $('ask').addEventListener('change', () => send({ cmd: 'ask_where_to_save', on: $('ask').checked }));
   document.addEventListener('keydown', (e) => {

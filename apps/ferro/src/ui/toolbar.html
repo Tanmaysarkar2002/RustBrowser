@@ -36,6 +36,13 @@
   .shields { flex: none; display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 7px;
              background: var(--accent-soft); color: var(--accent-ink); font-size: 12px; font-weight: 600; cursor: default; }
   .shields.off { background: rgba(0,0,0,.06); color: var(--ink-2); }
+  .star { flex: none; width: 26px; height: 26px; border: 0; border-radius: 7px; background: none; display: flex; align-items: center; justify-content: center;
+          color: var(--ink-3); cursor: pointer; }
+  .star:hover { background: rgba(0,0,0,.06); color: var(--ink-2); }
+  .star[aria-pressed="true"] { color: var(--accent); }
+  .star[aria-pressed="true"] svg { fill: currentColor; }
+  .star:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .star[hidden] { display: none; }
 
   /* A permission request replaces the address field until answered: it is
      browser UI, outside the page, so the page cannot draw over it. */
@@ -82,6 +89,7 @@
   <form class="address" id="address-form" autocomplete="off">
     <span id="security" class="security"></span>
     <input id="address" aria-label="Address and search" placeholder="Search or enter address (Ctrl L)" spellcheck="false">
+    <button type="button" class="star" id="star" aria-pressed="false" hidden><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg></button>
     <span class="shields" id="shields" role="status"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="blocked">0</span></span>
   </form>
   <div class="prompt" id="prompt" role="alertdialog" aria-labelledby="prompt-text">
@@ -144,6 +152,12 @@
       sec.replaceChildren();
       if (s.url.startsWith('https://')) sec.append(icon('secure'));
       else if (s.url.startsWith('http://')) sec.append(icon('insecure'));
+      // null: not a page that can be bookmarked.
+      const star = $('star');
+      star.hidden = s.bookmarked == null;
+      star.setAttribute('aria-pressed', String(!!s.bookmarked));
+      star.title = s.bookmarked ? 'Remove bookmark (Ctrl D)' : 'Bookmark this page (Ctrl D)';
+      star.setAttribute('aria-label', s.bookmarked ? 'Remove bookmark' : 'Bookmark this page');
       const shields = $('shields');
       shields.classList.toggle('off', !s.shields);
       $('blocked').textContent = s.shields ? s.blocked : 'off';
@@ -245,6 +259,7 @@
   $('forward').addEventListener('click', () => send({ cmd: 'forward' }));
   $('reload').addEventListener('click', () => send({ cmd: 'reload' }));
   $('devtools').addEventListener('click', () => send({ cmd: 'dev_tools' }));
+  $('star').addEventListener('click', () => send({ cmd: 'bookmark' }));
 
   send({ cmd: 'ready' });
 })();

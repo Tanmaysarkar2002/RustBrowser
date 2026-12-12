@@ -53,6 +53,17 @@ const prompt = (o = {}) => ({ id: 7, site: 'meet.example', text: 'use your camer
   await p.evaluate((s) => rb.render(s), state({ downloads_open: true, downloads_button: { any: true, running: 0, progress: null, unseen: true } }));
   check('pressed while open, dot for unseen', await p.locator('#downloads').getAttribute('aria-pressed') === 'true'
     && await p.locator('#downloads .dot').isVisible());
+  // Bookmark star: hidden for pages that cannot be bookmarked.
+  await p.evaluate((s) => rb.render(s), state());
+  check('no star without a web page', !(await p.locator('#star').isVisible()));
+  await p.evaluate((s) => rb.render(s), state({ bookmarked: false }));
+  check('star shows, not pressed', await p.locator('#star').isVisible() && await p.locator('#star').getAttribute('aria-pressed') === 'false');
+  await p.click('#star');
+  check('bookmark msg', JSON.stringify(sent.pop()) === JSON.stringify({ cmd: 'bookmark' }));
+  check('clicking the star does not navigate', !sent.some((m) => m.cmd === 'navigate'));
+  await p.evaluate((s) => rb.render(s), state({ bookmarked: true }));
+  check('star pressed when bookmarked', await p.locator('#star').getAttribute('aria-pressed') === 'true'
+    && await p.locator('#star').getAttribute('aria-label') === 'Remove bookmark');
   // Close warning: replaces the address, delayed buttons.
   await p.evaluate((s) => rb.render(s), state({ close_warning: 2, prompt: prompt({ id: 20 }) }));
   check('close warning shown over a prompt', await p.locator('#closewarn').isVisible() && !(await p.locator('#prompt').isVisible()) && !(await p.locator('#address').isVisible()));

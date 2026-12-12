@@ -15,8 +15,12 @@
 //! Not saved: lifecycle states and page signals (they describe a running
 //! page).
 
+pub mod bookmarks;
 pub mod downloads;
+pub mod history;
 pub mod page_state;
+pub mod sealed;
+pub mod search;
 
 use rb_core::{Millis, TabId, WorkspaceId};
 use rb_tabs::TabStore;

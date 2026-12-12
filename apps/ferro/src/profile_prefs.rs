@@ -16,8 +16,12 @@ use serde_json::{Map, Value, json};
 /// - `net.network_prediction_options = 2` ("never"): no preconnects or
 ///   prefetches the user did not ask for. A navigation can start a few tens
 ///   of milliseconds later.
-fn forced() -> [(&'static str, Value); 3] {
+/// - `history.saving_disabled = true`: Chromium keeps no history database
+///   of its own. Ferro keeps the history, encrypted (ADR 0012); Chromium's
+///   would be a plaintext copy of every address visited.
+fn forced() -> [(&'static str, Value); 4] {
     [
+        ("history.saving_disabled", json!(true)),
         ("browser.enable_spellchecking", json!(false)),
         ("spellcheck.dictionaries", json!([])),
         ("net.network_prediction_options", json!(2)),
@@ -109,6 +113,35 @@ pub fn write(profile: &std::path::Path, downloads: &std::path::Path) -> std::io:
     std::fs::rename(&tmp, &path)
 }
 
+/// Chromium's own databases of visited addresses, in plaintext, relative to
+/// the profile: its history (from before `history.saving_disabled`), the
+/// most-visited pages it derives from it, the network predictor's list of
+/// typed addresses, and the segmentation platform's URL-keyed metrics
+/// (from before its features were turned off; see `shell`). Ferro uses none
+/// of them (ADR 0012).
+const PLAINTEXT_HISTORY: [&str; 4] = [
+    "Default/History",
+    "Default/Top Sites",
+    "Default/Network Action Predictor",
+    "segmentation_platform/ukm_db",
+];
+
+/// Delete those databases with their journals, before Chromium starts.
+/// Returns how many files went.
+pub fn remove_plaintext_history(profile: &std::path::Path) -> std::io::Result<usize> {
+    let mut removed = 0;
+    for name in PLAINTEXT_HISTORY {
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            match std::fs::remove_file(profile.join(format!("{name}{suffix}"))) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +158,7 @@ mod tests {
         assert_eq!(v["spellcheck"]["dictionary"], json!(""), "siblings kept");
         assert_eq!(v["browser"]["enable_spellchecking"], json!(false));
         assert_eq!(v["net"]["network_prediction_options"], json!(2));
+        assert_eq!(v["history"]["saving_disabled"], json!(true));
         assert_eq!(v["intl"]["x"], json!(1));
         assert_eq!(v["download"]["default_directory"], json!("/d"));
         assert_eq!(v["savefile"]["default_directory"], json!("/d"));
@@ -149,6 +183,31 @@ mod tests {
         assert_eq!(v["net"]["network_prediction_options"], json!(2));
         let v: Value = serde_json::from_str(&apply(r#"{"net":5}"#, "/d").unwrap()).unwrap();
         assert_eq!(v["net"]["network_prediction_options"], json!(2));
+    }
+
+    #[test]
+    fn removes_chromium_history_files_only() {
+        let profile = std::env::temp_dir().join(format!("ferro-prefs-{}", std::process::id()));
+        let dir = profile.join("Default");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in [
+            "History",
+            "History-journal",
+            "Top Sites",
+            "Cookies",
+            "Preferences",
+        ] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let seg = profile.join("segmentation_platform");
+        std::fs::create_dir_all(&seg).unwrap();
+        std::fs::write(seg.join("ukm_db"), "x").unwrap();
+        assert_eq!(remove_plaintext_history(&profile).unwrap(), 4);
+        assert!(!seg.join("ukm_db").exists());
+        assert!(dir.join("Cookies").exists() && dir.join("Preferences").exists());
+        assert!(!dir.join("History").exists());
+        assert_eq!(remove_plaintext_history(&profile).unwrap(), 0);
+        std::fs::remove_dir_all(&profile).unwrap();
     }
 
     #[test]

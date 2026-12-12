@@ -8,7 +8,7 @@
 //! ```text
 //! ferro [--urls https://a.example,https://b.example]   restores the last session, then opens these
 //!       [--session=PATH | --no-session]                session file (default: profile dir)
-//!       [--no-page-state]                              keep typed text, tab and download history in memory only
+//!       [--no-page-state]                              keep typed text, tab, download and browsing history, and bookmarks in memory only
 //!       [--filter-lists=easylist.txt:easyprivacy.txt]  shields
 //!       [--freeze-after=S --discard-after=S --keep-warm=N]  planner overrides, for testing
 //!       [--content-style alloy|chrome]
@@ -17,6 +17,7 @@
 //! Ctrl+K command bar: switch tabs, open an address, search, run a command
 //! Ctrl+Shift+N private window: in-memory profile, nothing saved
 //! Ctrl+J downloads page: search, pause, resume, retry; the history is saved encrypted
+//! Ctrl+H history · Ctrl+Shift+O bookmarks · Ctrl+D bookmark this page (saved encrypted)
 //! Permission requests (camera, microphone, location...) are asked in the toolbar.
 //! ```
 //!
@@ -28,6 +29,8 @@
 mod corners;
 #[cfg(target_os = "linux")]
 mod downloads;
+#[cfg(target_os = "linux")]
+mod library;
 #[cfg(target_os = "linux")]
 mod palette;
 #[cfg(target_os = "linux")]

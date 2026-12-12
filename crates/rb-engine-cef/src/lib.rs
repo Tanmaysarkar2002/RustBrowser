@@ -74,6 +74,11 @@ pub enum Shortcut {
     NewPrivateWindow,
     /// Open or close the downloads page (Ctrl+J).
     Downloads,
+    /// Bookmark the active page, or remove its bookmark (Ctrl+D).
+    Bookmark,
+    /// Open or close the history (Ctrl+H) or the bookmarks (Ctrl+Shift+O).
+    History,
+    Bookmarks,
 }
 
 /// Which window a `Shared` belongs to; passed to its callbacks.
@@ -1766,6 +1771,9 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
         (0x4B, false) => Some(Shortcut::CommandBar),   // K
         (0x4E, true) => Some(Shortcut::NewPrivateWindow), // Shift+N
         (0x4A, false) => Some(Shortcut::Downloads),    // J
+        (0x44, false) => Some(Shortcut::Bookmark),     // D
+        (0x48, false) => Some(Shortcut::History),      // H
+        (0x4F, true) => Some(Shortcut::Bookmarks),     // Shift+O
         (0x21, true) => Some(Shortcut::MoveTabUp),     // Shift+PageUp
         (0x22, true) => Some(Shortcut::MoveTabDown),   // Shift+PageDown
         (0x39, false) => Some(Shortcut::Workspace(None)), // 9
@@ -1815,6 +1823,19 @@ mod tests {
             shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x4A),
             Some(Shortcut::Downloads)
         );
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x44),
+            Some(Shortcut::Bookmark)
+        );
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x48),
+            Some(Shortcut::History)
+        );
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN | EVENTFLAG_SHIFT_DOWN, 0x4F),
+            Some(Shortcut::Bookmarks)
+        );
+        assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x4F), None, "Ctrl+O");
         assert_eq!(shortcut_for(0, 0x54), None);
         assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x41), None);
     }

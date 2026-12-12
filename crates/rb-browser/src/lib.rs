@@ -34,6 +34,27 @@ pub struct Stats {
     pub snapshots_restored: u64,
 }
 
+/// A page change the shell may record in the history (ADR 0012), in the
+/// order the engine reported it. Each carries the address it applies to,
+/// so a title is never put on the page after it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum PageChange {
+    /// A tab showed `url`.
+    Visit { url: String },
+    /// The page at `url` reported its title.
+    Title { url: String, title: String },
+}
+
+/// Addresses and titles stay out of logs.
+impl std::fmt::Debug for PageChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PageChange::Visit { .. } => "Visit",
+            PageChange::Title { .. } => "Title",
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct Browser<E: Engine> {
     tabs: TabStore,
@@ -321,20 +342,38 @@ impl<E: Engine> Browser<E> {
         n
     }
 
-    /// Apply events reported by the engine.
-    pub fn pump_events(&mut self, now: Millis) {
+    /// Apply events reported by the engine. Returns the page changes among
+    /// them; callers that keep no history drop them.
+    pub fn pump_events(&mut self, now: Millis) -> Vec<PageChange> {
+        let mut pages = Vec::new();
         for event in self.engine.drain_events() {
-            if let Err(e) = self.apply_event(event, now) {
+            if let Err(e) = self.apply_event(event, now, &mut pages) {
                 // Events for tabs closed meanwhile are expected; anything else is a bug.
                 debug!(error = %e, "ignored engine event");
             }
         }
+        pages
     }
 
-    fn apply_event(&mut self, event: EngineEvent, now: Millis) -> Result<(), TabError> {
+    fn apply_event(
+        &mut self,
+        event: EngineEvent,
+        now: Millis,
+        pages: &mut Vec<PageChange>,
+    ) -> Result<(), TabError> {
         match event {
-            EngineEvent::UrlChanged { tab, url } => self.tabs.tab_mut(tab)?.url = url,
-            EngineEvent::TitleChanged { tab, title } => self.tabs.tab_mut(tab)?.title = title,
+            EngineEvent::UrlChanged { tab, url } => {
+                self.tabs.tab_mut(tab)?.url.clone_from(&url);
+                pages.push(PageChange::Visit { url });
+            }
+            EngineEvent::TitleChanged { tab, title } => {
+                let t = self.tabs.tab_mut(tab)?;
+                t.title.clone_from(&title);
+                pages.push(PageChange::Title {
+                    url: t.url.clone(),
+                    title,
+                });
+            }
             EngineEvent::DevToolsChanged { tab, open } => {
                 self.tabs.tab_mut(tab)?.signals.devtools_attached = open
             }
@@ -560,6 +599,7 @@ mod tests {
                 reason: RendererGoneReason::Crashed,
             },
             Millis(1),
+            &mut Vec::new(),
         )
         .unwrap();
         b.apply_event(
@@ -568,6 +608,7 @@ mod tests {
                 reason: RendererGoneReason::OutOfMemory,
             },
             Millis(1),
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(b.tabs().tab(a).unwrap().state, TabState::Discarded);
@@ -664,6 +705,51 @@ mod tests {
         assert!(!b.engine().views[&a].frozen);
         discard_now(&mut b);
         assert_eq!(b.tabs().tab(a).unwrap().state, TabState::Hidden);
+    }
+
+    #[test]
+    fn page_changes_follow_the_event_order() {
+        let (mut b, ws) = browser();
+        let a = b.open(ws, "https://a.example/", Millis::ZERO).unwrap();
+        b.activate(a, Millis::ZERO).unwrap();
+        let mut pages = Vec::new();
+        for event in [
+            EngineEvent::TitleChanged {
+                tab: a,
+                title: "A".into(),
+            },
+            EngineEvent::UrlChanged {
+                tab: a,
+                url: "https://b.example/".into(),
+            },
+            EngineEvent::TitleChanged {
+                tab: a,
+                title: "B".into(),
+            },
+        ] {
+            b.apply_event(event, Millis(1), &mut pages).unwrap();
+        }
+        let title = |url: &str, title: &str| PageChange::Title {
+            url: url.into(),
+            title: title.into(),
+        };
+        assert_eq!(
+            pages,
+            vec![
+                title("https://a.example/", "A"),
+                PageChange::Visit {
+                    url: "https://b.example/".into()
+                },
+                title("https://b.example/", "B"),
+            ]
+        );
+        // The mock engine reports the first load as a visit.
+        assert_eq!(
+            b.pump_events(Millis(2)),
+            vec![PageChange::Visit {
+                url: "https://a.example/".into()
+            }]
+        );
     }
 
     #[test]

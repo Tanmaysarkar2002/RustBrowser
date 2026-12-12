@@ -9,7 +9,7 @@
 //! A download still running when the history is saved is stored as
 //! `Interrupted`: if Ferro stops before it finishes, that is what it was.
 
-use crate::write_atomic;
+use crate::sealed::{self, StoreError};
 use rb_vault::Key;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -129,18 +129,6 @@ impl DownloadHistory {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum HistoryError {
-    #[error("could not read the download history: {0}")]
-    Io(#[from] io::Error),
-    #[error("the download history file is too large")]
-    TooLarge,
-    #[error("could not decrypt the download history (another key, or damaged)")]
-    Sealed(#[from] rb_vault::VaultError),
-    #[error("the download history is damaged: {0}")]
-    Damaged(String),
-}
-
 /// Encrypt and write the history, replacing the file atomically.
 pub fn save(path: &Path, history: &DownloadHistory, key: &Key) -> io::Result<()> {
     let mut saved = history.clone();
@@ -150,24 +138,12 @@ pub fn save(path: &Path, history: &DownloadHistory, key: &Key) -> io::Result<()>
             r.paused = false;
         }
     }
-    let json = zeroize::Zeroizing::new(serde_json::to_vec(&saved).map_err(io::Error::other)?);
-    write_atomic(path, &rb_vault::seal(key, PURPOSE, &json), false)
+    sealed::save(path, key, PURPOSE, &saved)
 }
 
 /// Read the history; an empty one when there is no file.
-pub fn load(path: &Path, key: &Key) -> Result<DownloadHistory, HistoryError> {
-    let size = match std::fs::metadata(path) {
-        Ok(m) => m.len(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DownloadHistory::default()),
-        Err(e) => return Err(e.into()),
-    };
-    if size > MAX_FILE_BYTES {
-        return Err(HistoryError::TooLarge);
-    }
-    let sealed = std::fs::read(path)?;
-    let json = rb_vault::open(key, PURPOSE, &sealed)?;
-    let mut history: DownloadHistory =
-        serde_json::from_slice(&json).map_err(|e| HistoryError::Damaged(e.to_string()))?;
+pub fn load(path: &Path, key: &Key) -> Result<DownloadHistory, StoreError> {
+    let mut history: DownloadHistory = sealed::load(path, key, PURPOSE, MAX_FILE_BYTES)?;
     // Nothing is running at startup.
     for r in &mut history.records {
         if r.state == RecordState::Running {
@@ -231,7 +207,7 @@ mod tests {
         assert_eq!(back.get(running).unwrap().state, RecordState::Interrupted);
         assert!(matches!(
             load(&path, &Key::generate()),
-            Err(HistoryError::Sealed(_))
+            Err(StoreError::Sealed(_))
         ));
         assert_eq!(
             load(&dir.join("none.bin"), &key).unwrap(),
