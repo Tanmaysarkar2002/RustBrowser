@@ -79,6 +79,7 @@ pub enum Cmd {
     NewGroup,
     NewWorkspace,
     NewPrivateWindow,
+    ForgetPermissions,
 }
 
 struct CommandSpec {
@@ -162,6 +163,12 @@ const COMMANDS: &[CommandSpec] = &[
         keywords: "private incognito window forget",
         hint: "Ctrl ⇧ N",
     },
+    CommandSpec {
+        cmd: Cmd::ForgetPermissions,
+        key: "forget_permissions",
+        keywords: "permissions camera microphone location reset site",
+        hint: "",
+    },
 ];
 
 impl CommandSpec {
@@ -199,6 +206,7 @@ impl CommandSpec {
             Cmd::NewGroup if tab && !ctx.active_pinned => "Add tab to a new group",
             Cmd::NewWorkspace => "New workspace",
             Cmd::NewPrivateWindow => "New private window",
+            Cmd::ForgetPermissions if tab => "Forget permissions for this site",
             _ => return None,
         })
     }
@@ -479,6 +487,7 @@ mod tests {
         assert_eq!(results("devt", &ctx())[0].id, "cmd:devtools");
         assert_eq!(results("inspect", &ctx())[0].id, "cmd:devtools");
         assert_eq!(results("incognito", &ctx())[0].id, "cmd:new_private_window");
+        assert_eq!(results("camera", &ctx())[0].id, "cmd:forget_permissions");
         assert_eq!(results("pin", &ctx())[0].title, "Pin tab");
         assert_eq!(results("sleep", &ctx())[0].id, "cmd:sleep_others");
         assert!(

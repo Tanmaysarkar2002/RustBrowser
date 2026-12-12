@@ -16,6 +16,8 @@
 //! Ctrl+R reload · Ctrl+Shift+S sleep (freeze) all other tabs · F12 DevTools
 //! Ctrl+K command bar: switch tabs, open an address, search, run a command
 //! Ctrl+Shift+N private window: in-memory profile, nothing saved
+//! Downloads go to the downloads folder, listed in the sidebar; permission
+//! requests (camera, microphone, location...) are asked in the toolbar.
 //! ```
 //!
 //! Platform status: Linux only for now. Windows needs the `bootstrap.exe`

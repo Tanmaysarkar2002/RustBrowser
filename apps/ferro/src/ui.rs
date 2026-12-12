@@ -34,6 +34,29 @@ pub struct UiState {
     pub workspace: u64,
     pub workspaces: Vec<UiWorkspace>,
     pub memory: UiMemory,
+    /// This window's downloads, oldest first.
+    pub downloads: Vec<UiDownload>,
+    /// A permission request from the active tab, waiting for an answer.
+    pub prompt: Option<UiPrompt>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiDownload {
+    pub id: u32,
+    pub name: String,
+    pub received: i64,
+    pub total: Option<i64>,
+    /// "progress", "done", "cancelled" or "failed".
+    pub state: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiPrompt {
+    pub id: u64,
+    /// The requesting site, as Ferro names it (never page text).
+    pub site: String,
+    pub text: String,
+    pub kinds: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -220,6 +243,20 @@ pub enum UiCommand {
         before: Option<u64>,
         group: Option<u64>,
     },
+    /// The answer to a permission request.
+    Permission {
+        id: u64,
+        allow: bool,
+    },
+    CancelDownload {
+        id: u32,
+    },
+    /// Show a finished download in the file manager (never open it).
+    ShowDownload {
+        id: u32,
+    },
+    /// Forget finished downloads; their files stay.
+    ClearDownloads,
 }
 
 pub fn parse_command(body: &str) -> Result<UiCommand, serde_json::Error> {
@@ -367,6 +404,18 @@ mod tests {
             }
         );
         assert_eq!(
+            parse_command(r#"{"cmd":"permission","id":3,"allow":false}"#).unwrap(),
+            UiCommand::Permission {
+                id: 3,
+                allow: false
+            }
+        );
+        assert!(parse_command(r#"{"cmd":"permission","id":3}"#).is_err());
+        assert_eq!(
+            parse_command(r#"{"cmd":"show_download","id":9}"#).unwrap(),
+            UiCommand::ShowDownload { id: 9 }
+        );
+        assert_eq!(
             parse_command(r#"{"cmd":"move_tab","tab":2,"before":null,"group":7}"#).unwrap(),
             UiCommand::MoveTab {
                 tab: 2,
@@ -495,6 +544,8 @@ mod tests {
                 sleeping: 0,
                 hidden: 0,
             },
+            downloads: vec![],
+            prompt: None,
         };
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains(r#""state":"active""#));

@@ -8,7 +8,9 @@ use cef::*;
 use rb_browser::Browser;
 use rb_core::{GroupId, Millis, Pressure, WorkspaceId};
 use rb_engine::{Command, Engine};
-use rb_engine_cef::{CefEngine, ContentStyle, Shared, Shortcut, UI_MESSAGE_PREFIX, WindowKey};
+use rb_engine_cef::{
+    CefEngine, ContentStyle, DownloadState, Shared, Shortcut, UI_MESSAGE_PREFIX, WindowKey,
+};
 use rb_lifecycle::{Policy, SystemInfo};
 use rb_privacy::PrivacyEngine;
 use std::cell::{Cell, RefCell};
@@ -777,6 +779,14 @@ impl Shell {
                             .map_err(|e| e.to_string())
                     }
                     (None, Cmd::NewWorkspace, _) => self.new_workspace(),
+                    (None, Cmd::ForgetPermissions, Some(tab)) => {
+                        if let Ok(t) = self.browser.tabs().tab(tab) {
+                            let host = rb_engine_cef::permissions::origin_host(&t.url).to_owned();
+                            let n = self.browser.engine().forget_permissions(&host);
+                            info!(decisions = n, "forgot site permissions");
+                        }
+                        Ok(())
+                    }
                     (None, Cmd::NewGroup, Some(tab)) => self.new_group(tab),
                     (None, Cmd::ToggleKeepAwake, Some(tab)) => {
                         let on = self
@@ -879,6 +889,32 @@ impl Shell {
             groups,
             workspace: self.workspace.0,
             workspaces,
+            downloads: self
+                .browser
+                .engine()
+                .downloads()
+                .into_iter()
+                .map(|d| ui::UiDownload {
+                    id: d.id,
+                    name: d.name(),
+                    received: d.received,
+                    total: d.total,
+                    state: match d.state {
+                        DownloadState::InProgress => "progress",
+                        DownloadState::Complete => "done",
+                        DownloadState::Cancelled => "cancelled",
+                        DownloadState::Failed => "failed",
+                    },
+                })
+                .collect(),
+            prompt: active
+                .and_then(|id| self.browser.engine().prompt_for(id))
+                .map(|p| ui::UiPrompt {
+                    id: p.id,
+                    site: p.site,
+                    text: p.text,
+                    kinds: p.kinds,
+                }),
         }
     }
 
@@ -1018,6 +1054,25 @@ impl Shell {
             }
             UiCommand::SleepOthers => {
                 self.handle(Shortcut::SleepOthers);
+                Ok(())
+            }
+            UiCommand::Permission { id, allow } => {
+                self.browser.engine().answer_prompt(id, allow);
+                self.focus_active();
+                Ok(())
+            }
+            UiCommand::CancelDownload { id } => {
+                self.browser.engine().cancel_download(id);
+                Ok(())
+            }
+            UiCommand::ShowDownload { id } => {
+                if let Some(path) = self.browser.engine().download_path(id) {
+                    show_in_folder(&path);
+                }
+                Ok(())
+            }
+            UiCommand::ClearDownloads => {
+                self.browser.engine().clear_downloads();
                 Ok(())
             }
             UiCommand::DevTools => {
@@ -1438,9 +1493,41 @@ fn on_shortcut(key: WindowKey, shortcut: Shortcut) {
     with_shell(key, |app| app.handle(shortcut));
 }
 
-/// A reply the engine awaited has arrived (UI thread).
+/// A reply the engine awaited has arrived, or a download or permission
+/// request changed (UI thread).
 fn on_engine_reply(key: WindowKey) {
-    with_shell(key, Shell::poll_backdrop);
+    with_shell(key, |app| {
+        app.poll_backdrop();
+        app.refresh();
+    });
+}
+
+/// Open the folder holding a download in the system's file manager, with
+/// the file selected where the platform allows. Never opens the file itself.
+fn show_in_folder(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn();
+    #[cfg(target_os = "windows")]
+    let result = {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path);
+        std::process::Command::new("explorer").arg(arg).spawn()
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let result = match path.parent() {
+        Some(dir) => std::process::Command::new("xdg-open").arg(dir).spawn(),
+        None => return,
+    };
+    match result {
+        // Reap it, so it does not linger as a zombie.
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => warn!(error = %e, "could not open the downloads folder"),
+    }
 }
 
 /// UI → core message (UI thread). Queued, then handled as soon as `APP` is free.

@@ -113,6 +113,27 @@ const state = (o = {}) => ({
   check('private tint', await p.evaluate(() => getComputedStyle(document.body).backgroundColor) === 'rgb(228, 224, 238)');
   await p.evaluate((s) => rb.render(s), state());
   check('main window again', !(await p.locator('#private-badge').isVisible()));
+  // Downloads: hidden when empty, rows newest first, cancel and show-in-folder.
+  check('no downloads panel when empty', !(await p.locator('#downloads').isVisible()));
+  await p.evaluate((s) => rb.render(s), state({ downloads: [
+    { id: 1, name: 'report.pdf', received: 200000, total: 200000, state: 'done' },
+    { id: 2, name: 'big video.mp4', received: 5e6, total: 2e7, state: 'progress' },
+    { id: 3, name: '<img src=x onerror=alert(1)>.zip', received: 10, total: null, state: 'progress' },
+  ] }));
+  check('downloads panel shown', await p.locator('#downloads').isVisible());
+  const names = await p.locator('.dl .name').allTextContents();
+  check('newest first, names as text', names[0] === '<img src=x onerror=alert(1)>.zip' && names[2] === 'report.pdf' && await p.locator('.dl img').count() === 0);
+  check('progress text', (await p.locator('.dl.progress .sub').nth(1).textContent()).includes(' of '));
+  const w = await p.locator('.dl.progress .prog span').nth(1).evaluate((e) => e.style.width); check('progress bar width ' + w, w === '25%');
+  check('unknown size bar', await p.locator('.dl.progress .prog.unknown').count() === 1);
+  await p.locator('.dl.progress').nth(1).locator('button').click();
+  check('cancel msg', last() === JSON.stringify({ cmd: 'cancel_download', id: 2 }));
+  await p.locator('.dl.done button').click();
+  check('show in folder msg', last() === JSON.stringify({ cmd: 'show_download', id: 1 }));
+  await p.click('#dl-clear');
+  check('clear msg', last() === JSON.stringify({ cmd: 'clear_downloads' }));
+  await p.evaluate((s) => rb.render(s), state({ downloads: [{ id: 2, name: 'a', received: 1, total: 2, state: 'progress' }] }));
+  check('no clear while only running', !(await p.locator('#dl-clear').isVisible()));
   await b.close();
   if (failed) process.exitCode = 1;
 })();

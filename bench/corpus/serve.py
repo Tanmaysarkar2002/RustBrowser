@@ -54,7 +54,7 @@ PAGES = {
     "/": page("Corpus index", "<ul>" + "".join(
         f'<li><a href="{p}">{p}</a></li>' for p in
         ["/article.html", "/dom-heavy.html", "/js-heap.html", "/js-garbage.html",
-         "/images.html", "/busy.html", "/form.html", "/editor.html", "/unload.html", "/storage.html", "/ads.html",
+         "/images.html", "/busy.html", "/form.html", "/editor.html", "/unload.html", "/storage.html", "/downloads.html", "/permissions.html", "/ads.html",
          "/webaudio.html", "/audio.html"]) + "</ul>"),
     "/article.html": page("Light article", LOREM * 40),
     "/dom-heavy.html": page("DOM-heavy page", "<div id=root></div>", """
@@ -156,6 +156,29 @@ idb.onsuccess = () => {
       ' idb=' + (get.result || '-');
   };
 };"""),
+    "/downloads.html": page("Download test",
+        '<ul style="font-size:20px;line-height:2.2">'
+        '<li><a id=small href="/download/report.pdf?size=200000">report.pdf (200 KB)</a></li>'
+        '<li><a id=slow href="/download/big%20video.mp4?size=20000000&slow=1">big video.mp4 (20 MB, slow)</a></li>'
+        '<li><a id=evil href="/download/x?name=../../.bashrc">a file named ../../.bashrc</a></li>'
+        '</ul>'),
+    "/permissions.html": page("Permission test",
+        '<p>Open with <code>?ask=camera</code>, <code>mic</code>, <code>both</code>, <code>location</code>, '
+        '<code>notifications</code> or <code>screen</code>.</p><p id=out style="font:20px monospace">asking…</p>', """
+const ask = new URLSearchParams(location.search).get('ask');
+const out = (t) => { document.getElementById('out').textContent = ask + ': ' + t; };
+const media = (c) => navigator.mediaDevices.getUserMedia(c)
+  .then((s) => out('allowed (' + s.getTracks().map((t) => t.kind).join('+') + ')'), (e) => out('refused (' + e.name + ')'));
+if (ask === 'camera') media({ video: true });
+else if (ask === 'mic') media({ audio: true });
+else if (ask === 'both') media({ video: true, audio: true });
+else if (ask === 'screen') navigator.mediaDevices.getDisplayMedia({ video: true })
+  .then(() => out('allowed'), (e) => out('refused (' + e.name + ')'));
+else if (ask === 'location') navigator.geolocation.getCurrentPosition(
+  () => out('allowed (position)'),
+  (e) => out(e.code === 1 ? 'refused (denied)' : 'allowed (no position: ' + e.code + ')'));
+else if (ask === 'notifications') Notification.requestPermission().then((p) => out(p));
+else out('nothing asked');"""),
     "/ads.html": page("Ads and trackers test",
         '<p>Each resource below matches EasyList/EasyPrivacy. The server log shows which arrived.</p>'
         '<img src="http://localhost:{port}/ads/banners/banner1.png" width=10 height=10>'
@@ -201,6 +224,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in PAGES:
             body = PAGES[path].replace("{port}", str(self.port)).replace("PORT", str(self.port))
             self._send(200, body.encode(), "text/html; charset=utf-8")
+        elif path.startswith("/download/"):
+            self._download(path)
         elif path == "/sw.js":
             self._send(200, SW.replace(b"PORT", str(self.port).encode()), "text/javascript")
         elif path.endswith(".js"):
@@ -209,6 +234,31 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, b"", "image/png")
         else:
             self._send(204, b"", "text/plain")
+
+    def _download(self, path):
+        """A file sent as an attachment. Query: size (bytes), name (the
+        filename the server suggests, default the path's last part) and
+        slow (send it over about 20 seconds, to watch progress and cancel)."""
+        from urllib.parse import parse_qs, unquote, urlsplit
+        q = parse_qs(urlsplit(self.path).query)
+        size = int(q.get("size", ["1000"])[0])
+        name = q.get("name", [unquote(path.rsplit("/", 1)[-1])])[0]
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", 'attachment; filename="%s"' % name.replace('"', ""))
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        chunk = b"x" * 65536
+        sent = 0
+        try:
+            while sent < size:
+                part = chunk[: min(len(chunk), size - sent)]
+                self.wfile.write(part)
+                sent += len(part)
+                if "slow" in q:
+                    time.sleep(20 * len(part) / size)
+        except (BrokenPipeError, ConnectionResetError):
+            self._record(kind="download-aborted", path=path, sent=sent)
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)

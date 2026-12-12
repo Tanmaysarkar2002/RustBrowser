@@ -19,8 +19,14 @@
 //! It is still the only crate allowed to depend on `cef` (ADR 0002).
 
 mod audio;
+pub mod downloads;
 mod history;
+pub mod permissions;
+mod requests;
 mod snapshot;
+
+pub use downloads::{Download, DownloadState};
+pub use requests::Prompt;
 
 use audio::AudioTracker;
 use cef::*;
@@ -304,6 +310,38 @@ impl CefEngine {
             closing: Vec::new(),
             request_context,
         })
+    }
+
+    /// This window's downloads, oldest first.
+    pub fn downloads(&self) -> Vec<Download> {
+        requests::downloads(self.shared.window)
+    }
+
+    pub fn download_path(&self, id: u32) -> Option<std::path::PathBuf> {
+        requests::download_path(self.shared.window, id)
+    }
+
+    pub fn cancel_download(&self, id: u32) {
+        requests::cancel_download(self.shared.window, id);
+    }
+
+    /// Forget finished downloads (their files stay).
+    pub fn clear_downloads(&self) {
+        requests::clear_downloads(self.shared.window);
+    }
+
+    /// The permission request waiting for `tab`, if any.
+    pub fn prompt_for(&self, tab: TabId) -> Option<Prompt> {
+        requests::prompt_for(self.shared.window, tab)
+    }
+
+    pub fn answer_prompt(&self, id: u64, allow: bool) {
+        requests::answer(self.shared.window, id, allow);
+    }
+
+    /// Forget this window's permission decisions for sites on `host`.
+    pub fn forget_permissions(&self, host: &str) -> usize {
+        requests::forget_site(self.shared.window, host)
     }
 
     /// The window's tabs use an in-memory profile.
@@ -906,6 +944,14 @@ impl CefEngine {
     }
 }
 
+impl Drop for CefEngine {
+    /// The window is going: refuse its pending permission requests and
+    /// forget its decisions and download list.
+    fn drop(&mut self) {
+        requests::drop_window(self.shared.window);
+    }
+}
+
 impl Engine for CefEngine {
     fn execute(&mut self, cmd: Command) -> Result<(), EngineError> {
         debug_assert_ne!(
@@ -1009,6 +1055,7 @@ impl Engine for CefEngine {
             }
             Command::Close { tab } => {
                 self.saved_history.remove(&tab);
+                requests::drop_tab(self.shared.window, tab);
                 self.remove_view(tab)?
             }
             Command::Reload { tab } => self.browser(tab)?.reload(),
@@ -1268,6 +1315,14 @@ wrap_client! {
 
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(TabLoad::new(self.tab, self.shared.clone()))
+        }
+
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(requests::TabDownloads::new(self.tab, self.shared.clone()))
+        }
+
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(requests::TabPermissions::new(self.tab, self.shared.clone()))
         }
     }
 }

@@ -36,6 +36,22 @@
   .shields { flex: none; display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 7px;
              background: var(--accent-soft); color: var(--accent-ink); font-size: 12px; font-weight: 600; cursor: default; }
   .shields.off { background: rgba(0,0,0,.06); color: var(--ink-2); }
+
+  /* A permission request replaces the address field until answered: it is
+     browser UI, outside the page, so the page cannot draw over it. */
+  .prompt { display: none; flex: 1; min-width: 0; align-items: center; gap: 10px; height: 34px; padding: 0 6px 0 12px;
+            border-radius: 10px; background: var(--surface); box-shadow: 0 0 0 2px var(--accent-soft), 0 1px 2px rgba(0,0,0,.06); }
+  .bar.asking .address { display: none; }
+  .bar.asking .prompt { display: flex; }
+  .prompt .pico { flex: none; display: flex; color: var(--accent-ink); }
+  .prompt .ptext { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+  .prompt .psite { font-weight: 650; }
+  .prompt button { flex: none; height: 26px; padding: 0 12px; border-radius: 7px; font-weight: 600; font-size: 12.5px; }
+  .prompt button:disabled { opacity: .5; cursor: default; }
+  .prompt .block { background: rgba(0,0,0,.06); color: var(--ink); }
+  .prompt .block:hover:not(:disabled) { background: rgba(0,0,0,.1); }
+  .prompt .allow { background: var(--accent); color: #fff; }
+  .prompt .allow:hover:not(:disabled) { background: var(--accent-ink); }
 </style>
 </head>
 <body>
@@ -49,6 +65,12 @@
     <input id="address" aria-label="Address and search" placeholder="Search or enter address (Ctrl L)" spellcheck="false">
     <span class="shields" id="shields" role="status"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="blocked">0</span></span>
   </form>
+  <div class="prompt" id="prompt" role="alertdialog" aria-labelledby="prompt-text">
+    <span class="pico" id="prompt-icon" aria-hidden="true"></span>
+    <span class="ptext" id="prompt-text"></span>
+    <button class="block" id="prompt-block">Block</button>
+    <button class="allow" id="prompt-allow">Allow</button>
+  </div>
   <button class="icon-btn" id="devtools" aria-label="Developer tools" aria-pressed="false" title="Developer tools (F12)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></svg></button>
 </div>
 
@@ -98,12 +120,45 @@
       shields.title = s.shields
         ? `Shields: ${s.blocked} ads and trackers blocked on this page`
         : 'Shields are off (no filter lists loaded)';
+      renderPrompt(s.prompt);
     },
     focusAddress() {
       input.focus();
       input.select();
     },
   };
+
+  // ---- Permission requests ---------------------------------------------------
+  let promptId = null;
+  let armTimer = null;
+  const PROMPT_ICONS = {
+    camera: '<path d="M15 10l5-3v10l-5-3z"/><rect x="3" y="6" width="12" height="12" rx="2"/>',
+    microphone: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+    location: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
+  };
+  function renderPrompt(p) {
+    const bar = document.querySelector('.bar');
+    bar.classList.toggle('asking', !!p);
+    if (!p) { promptId = null; return; }
+    if (p.id === promptId) return;
+    promptId = p.id;
+    const path = PROMPT_ICONS[p.kinds[0]] || '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/>';
+    $('prompt-icon').innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + path + '</svg>';
+    const site = document.createElement('span');
+    site.className = 'psite';
+    site.textContent = p.site;
+    $('prompt-text').replaceChildren(site, ' wants to ' + p.text);
+    $('prompt-text').title = p.site + ' wants to ' + p.text;
+    // A short delay before the buttons work, so a click aimed at the page
+    // as the prompt appears cannot answer it.
+    $('prompt-allow').disabled = true;
+    $('prompt-block').disabled = true;
+    clearTimeout(armTimer);
+    armTimer = setTimeout(() => { $('prompt-allow').disabled = false; $('prompt-block').disabled = false; }, 600);
+  }
+  const answer = (allow) => { if (promptId != null) send({ cmd: 'permission', id: promptId, allow }); };
+  $('prompt-allow').addEventListener('click', () => answer(true));
+  $('prompt-block').addEventListener('click', () => answer(false));
 
   $('address-form').addEventListener('submit', (e) => {
     e.preventDefault();

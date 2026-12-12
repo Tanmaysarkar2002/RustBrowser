@@ -127,6 +127,22 @@
   .menu svg { flex: none; color: var(--ink-2); }
   .menu hr { border: 0; border-top: 1px solid rgba(0,0,0,.08); margin: 4px 2px; }
 
+  .downloads { flex: none; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.65); display: flex; flex-direction: column; gap: 8px; max-height: 210px; }
+  .downloads[hidden] { display: none; }
+  .downloads .head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--ink-2); font-weight: 500; }
+  .dl-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; }
+  .dl { display: flex; align-items: center; gap: 8px; }
+  .dl .info { flex: 1; min-width: 0; }
+  .dl .name { font-size: 12.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dl.cancelled .name, .dl.failed .name { color: var(--ink-2); text-decoration: line-through; }
+  .dl .sub { font-size: 11.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .dl.failed .sub { color: #B0412F; }
+  .dl .prog { height: 3px; border-radius: 2px; background: var(--track); margin-top: 3px; overflow: hidden; }
+  .dl .prog span { display: block; height: 100%; background: var(--accent); }
+  .dl .prog.unknown span { width: 30% !important; animation: dl-slide 1.2s ease-in-out infinite; }
+  @keyframes dl-slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  .dl .act { flex: none; width: 24px; height: 24px; border-radius: 6px; color: var(--ink-2); display: flex; align-items: center; justify-content: center; }
+  .dl .act:hover { background: rgba(0,0,0,.07); color: var(--ink); }
   .memory { padding: 12px; border-radius: 12px; background: rgba(255,255,255,.65); }
   .memory .head { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: var(--ink-2); font-weight: 500; }
   .memory .total { font-size: 15px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -147,13 +163,18 @@
     <button class="icon-btn" id="new-tab-top" aria-label="New tab" title="New tab (Ctrl T)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
   </div>
 
-  <p class="private-note" id="private-note">Tabs, cookies, site data and typed text in this window are kept in memory and forgotten when it closes.</p>
+  <p class="private-note" id="private-note">Tabs, cookies, site data and typed text in this window are kept in memory and forgotten when it closes. Files you download are kept.</p>
   <div class="spaces" id="spaces" role="tablist" aria-label="Workspaces"></div>
 
   <div class="pinned" id="pinned" role="tablist" aria-label="Pinned tabs"></div>
   <div class="section" id="section"><span class="dot" aria-hidden="true"></span><span class="label" id="space-name">Tabs</span><span class="count" id="tab-count"></span><div class="pinned-drop" id="pinned-drop">Drop here to pin</div></div>
   <div class="tabs" id="tabs" role="tablist" aria-label="Open tabs" aria-orientation="vertical"></div>
   <button class="new-tab" id="new-tab" title="New tab (Ctrl T)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New tab</button>
+
+  <section class="downloads" id="downloads" aria-label="Downloads" hidden>
+    <div class="head"><span>Downloads</span><button class="link-btn" id="dl-clear">Clear</button></div>
+    <div class="dl-list" id="dl-list"></div>
+  </section>
 
   <section class="memory" aria-label="Memory">
     <div class="head"><span>Memory</span><span class="total" id="mem-total">…</span></div>
@@ -443,6 +464,7 @@
         $('mem-detail').append(document.createElement('br'), `${pct.toFixed(0)}% of ${gb(m.system_bytes)} system memory`);
       }
       $('sleep-others').disabled = m.hidden === 0;
+      renderDownloads(s.downloads || []);
 
       // A group or workspace we just asked for: let the user name it.
       if (pendingRename && before) {
@@ -459,6 +481,63 @@
       }
     },
   };
+
+  // ---- Downloads -------------------------------------------------------------
+  let lastDownloads = '';
+  const size = (n) => n >= 2 ** 30 ? (n / 2 ** 30).toFixed(1) + ' GB'
+    : n >= 2 ** 20 ? (n / 2 ** 20).toFixed(1) + ' MB'
+    : Math.max(1, Math.round(n / 1024)) + ' KB';
+  const DL_ICONS = {
+    cancel: '<path d="M6 6l12 12M18 6L6 18"/>',
+    folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  };
+  function dlButton(kind, label, msg) {
+    const b = document.createElement('button');
+    b.className = 'act';
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    b.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + DL_ICONS[kind] + '</svg>';
+    b.addEventListener('click', () => send(msg));
+    return b;
+  }
+  function renderDownloads(list) {
+    const key = JSON.stringify(list);
+    if (key === lastDownloads) return;
+    lastDownloads = key;
+    $('downloads').hidden = list.length === 0;
+    $('dl-clear').hidden = !list.some((d) => d.state !== 'progress');
+    const rows = list.slice().reverse().map((d) => {
+      const row = document.createElement('div');
+      row.className = 'dl ' + d.state;
+      const info = document.createElement('div');
+      info.className = 'info';
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = d.name;
+      name.title = d.name;
+      const sub = document.createElement('div');
+      sub.className = 'sub';
+      sub.textContent = d.state === 'progress'
+        ? (d.total ? `${size(d.received)} of ${size(d.total)}` : size(d.received))
+        : d.state === 'done' ? `Done · ${size(d.received)}`
+        : d.state === 'cancelled' ? 'Cancelled' : 'Failed';
+      info.append(name, sub);
+      if (d.state === 'progress') {
+        const prog = document.createElement('div');
+        prog.className = 'prog' + (d.total ? '' : ' unknown');
+        const fill = document.createElement('span');
+        fill.style.width = d.total ? (100 * d.received / d.total).toFixed(1) + '%' : '30%';
+        prog.append(fill);
+        info.append(prog);
+      }
+      row.append(info);
+      if (d.state === 'progress') row.append(dlButton('cancel', 'Cancel download', { cmd: 'cancel_download', id: d.id }));
+      if (d.state === 'done') row.append(dlButton('folder', 'Show in folder', { cmd: 'show_download', id: d.id }));
+      return row;
+    });
+    $('dl-list').replaceChildren(...rows);
+  }
+  $('dl-clear').addEventListener('click', () => send({ cmd: 'clear_downloads' }));
 
   // ---- Renaming in place ----------------------------------------------------
 
