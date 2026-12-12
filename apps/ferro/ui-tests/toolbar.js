@@ -41,6 +41,30 @@ const prompt = (o = {}) => ({ id: 7, site: 'meet.example', text: 'use your camer
   check('site shown as text', await p.locator('#prompt-text .psite').textContent() === '<b>x</b>' && await p.locator('#prompt-text b').count() === 0);
   await p.evaluate((s) => rb.render(s), state());
   check('address back after answer', await p.locator('#address').isVisible() && !(await p.locator('#prompt').isVisible()));
+  // Downloads button: hidden until there is a download; ring and dot.
+  check('no downloads button at first', !(await p.locator('#downloads').isVisible()));
+  await p.evaluate((s) => rb.render(s), state({ downloads_button: { any: true, running: 2, progress: 0.5, unseen: false } }));
+  check('downloads button shows', await p.locator('#downloads').isVisible());
+  check('ring shows progress', await p.locator('#downloads').evaluate((e) => e.classList.contains('running') && !e.classList.contains('unknown')));
+  check('ring half full', Math.abs(parseFloat(await p.locator('#dl-ring').evaluate((e) => e.style.strokeDashoffset)) - Math.PI * 11) < 0.1);
+  check('button label', await p.locator('#downloads').getAttribute('aria-label') === '2 downloads running, 50%');
+  await p.click('#downloads');
+  check('downloads msg', JSON.stringify(sent.pop()) === JSON.stringify({ cmd: 'downloads' }));
+  await p.evaluate((s) => rb.render(s), state({ downloads_open: true, downloads_button: { any: true, running: 0, progress: null, unseen: true } }));
+  check('pressed while open, dot for unseen', await p.locator('#downloads').getAttribute('aria-pressed') === 'true'
+    && await p.locator('#downloads .dot').isVisible());
+  // Close warning: replaces the address, delayed buttons.
+  await p.evaluate((s) => rb.render(s), state({ close_warning: 2, prompt: prompt({ id: 20 }) }));
+  check('close warning shown over a prompt', await p.locator('#closewarn').isVisible() && !(await p.locator('#prompt').isVisible()) && !(await p.locator('#address').isVisible()));
+  check('close warning text', await p.locator('#closewarn-text').textContent() === '2 downloads are still running. Closing the window cancels them.');
+  check('close warning starts disabled', await p.locator('#closewarn-close').isDisabled());
+  await p.waitForTimeout(700);
+  await p.click('#closewarn-close');
+  check('close msg', JSON.stringify(sent.pop()) === JSON.stringify({ cmd: 'close_warning', close: true }));
+  await p.click('#closewarn-keep');
+  check('keep msg', JSON.stringify(sent.pop()) === JSON.stringify({ cmd: 'close_warning', close: false }));
+  await p.evaluate((s) => rb.render(s), state());
+  check('warning gone', !(await p.locator('#closewarn').isVisible()) && await p.locator('#address').isVisible());
   await p.screenshot({ path: process.env.SHOT || '/dev/null' }).catch(() => {});
   await b.close();
   if (failed) process.exitCode = 1;

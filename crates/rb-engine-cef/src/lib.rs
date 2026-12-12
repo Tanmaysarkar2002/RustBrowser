@@ -72,6 +72,8 @@ pub enum Shortcut {
     Forward,
     /// Open a private window (Ctrl+Shift+N).
     NewPrivateWindow,
+    /// Open or close the downloads page (Ctrl+J).
+    Downloads,
 }
 
 /// Which window a `Shared` belongs to; passed to its callbacks.
@@ -328,6 +330,38 @@ impl CefEngine {
     /// Forget finished downloads (their files stay).
     pub fn clear_downloads(&self) {
         requests::clear_downloads(self.shared.window);
+    }
+
+    pub fn pause_download(&self, id: u32) {
+        requests::pause_download(self.shared.window, id);
+    }
+
+    /// Resume a paused or failed download of this run. False if Chromium
+    /// no longer has it: download it again with `start_download`.
+    pub fn resume_download(&self, id: u32) -> bool {
+        requests::resume_download(self.shared.window, id)
+    }
+
+    /// Take a finished download off the list (its file stays).
+    pub fn remove_download(&self, id: u32) -> bool {
+        requests::remove_download(self.shared.window, id)
+    }
+
+    /// Downloads still running in this window.
+    pub fn running_downloads(&self) -> usize {
+        requests::running_downloads(self.shared.window)
+    }
+
+    /// Show the save dialog for each new download, in every window.
+    pub fn set_ask_where_to_save(ask: bool) {
+        requests::set_ask_where_to_save(ask);
+    }
+
+    /// Download `url` again, through `tab`: in its window's profile, so a
+    /// private window's download uses the private profile's cookies.
+    pub fn start_download(&self, tab: TabId, url: &str) -> Result<(), EngineError> {
+        self.host(tab)?.start_download(Some(&CefString::from(url)));
+        Ok(())
     }
 
     /// The permission request waiting for `tab`, if any.
@@ -1739,6 +1773,7 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
         (0x49, true) => Some(Shortcut::DevTools),      // Shift+I
         (0x4B, false) => Some(Shortcut::CommandBar),   // K
         (0x4E, true) => Some(Shortcut::NewPrivateWindow), // Shift+N
+        (0x4A, false) => Some(Shortcut::Downloads),    // J
         (0x21, true) => Some(Shortcut::MoveTabUp),     // Shift+PageUp
         (0x22, true) => Some(Shortcut::MoveTabDown),   // Shift+PageDown
         (0x39, false) => Some(Shortcut::Workspace(None)), // 9
@@ -1784,6 +1819,10 @@ mod tests {
             Some(Shortcut::NewPrivateWindow)
         );
         assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x4E), None);
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x4A),
+            Some(Shortcut::Downloads)
+        );
         assert_eq!(shortcut_for(0, 0x54), None);
         assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x41), None);
     }

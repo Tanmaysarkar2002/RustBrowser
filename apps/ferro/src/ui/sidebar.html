@@ -139,6 +139,9 @@
   .dl.failed .sub { color: #B0412F; }
   .dl .prog { height: 3px; border-radius: 2px; background: var(--track); margin-top: 3px; overflow: hidden; }
   .dl .prog span { display: block; height: 100%; background: var(--accent); }
+  .dl.paused .prog span { background: var(--ink-3); }
+  .downloads .head .dl-all { color: var(--ink-2); font-weight: 500; padding: 0; }
+  .downloads .head .dl-all:hover { color: var(--ink); text-decoration: underline; }
   .dl .prog.unknown span { width: 30% !important; animation: dl-slide 1.2s ease-in-out infinite; }
   @keyframes dl-slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
   .dl .act { flex: none; width: 24px; height: 24px; border-radius: 6px; color: var(--ink-2); display: flex; align-items: center; justify-content: center; }
@@ -172,7 +175,7 @@
   <button class="new-tab" id="new-tab" title="New tab (Ctrl T)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New tab</button>
 
   <section class="downloads" id="downloads" aria-label="Downloads" hidden>
-    <div class="head"><span>Downloads</span><button class="link-btn" id="dl-clear">Clear</button></div>
+    <div class="head"><button class="link-btn dl-all" id="dl-all" title="Show all downloads (Ctrl+J)">Downloads</button><button class="link-btn" id="dl-clear">Clear</button></div>
     <div class="dl-list" id="dl-list"></div>
   </section>
 
@@ -489,6 +492,9 @@
     : Math.max(1, Math.round(n / 1024)) + ' KB';
   const DL_ICONS = {
     cancel: '<path d="M6 6l12 12M18 6L6 18"/>',
+    pause: '<path d="M9 5v14M15 5v14"/>',
+    resume: '<path d="M7 4l12 8-12 8z"/>',
+    retry: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   };
   function dlButton(kind, label, msg) {
@@ -505,7 +511,7 @@
     if (key === lastDownloads) return;
     lastDownloads = key;
     $('downloads').hidden = list.length === 0;
-    $('dl-clear').hidden = !list.some((d) => d.state !== 'progress');
+    $('dl-clear').hidden = !list.some((d) => d.state !== 'progress' && d.state !== 'paused');
     const rows = list.slice().reverse().map((d) => {
       const row = document.createElement('div');
       row.className = 'dl ' + d.state;
@@ -517,12 +523,13 @@
       name.title = d.name;
       const sub = document.createElement('div');
       sub.className = 'sub';
-      sub.textContent = d.state === 'progress'
-        ? (d.total ? `${size(d.received)} of ${size(d.total)}` : size(d.received))
+      const amount = d.total ? `${size(d.received)} of ${size(d.total)}` : size(d.received);
+      sub.textContent = d.state === 'progress' ? amount
+        : d.state === 'paused' ? 'Paused · ' + amount
         : d.state === 'done' ? `Done · ${size(d.received)}`
         : d.state === 'cancelled' ? 'Cancelled' : 'Failed';
       info.append(name, sub);
-      if (d.state === 'progress') {
+      if (d.state === 'progress' || d.state === 'paused') {
         const prog = document.createElement('div');
         prog.className = 'prog' + (d.total ? '' : ' unknown');
         const fill = document.createElement('span');
@@ -531,13 +538,18 @@
         info.append(prog);
       }
       row.append(info);
-      if (d.state === 'progress') row.append(dlButton('cancel', 'Cancel download', { cmd: 'cancel_download', id: d.id }));
-      if (d.state === 'done') row.append(dlButton('folder', 'Show in folder', { cmd: 'show_download', id: d.id }));
+      const act = (action) => ({ cmd: 'download', id: d.id, action });
+      if (d.state === 'progress') row.append(dlButton('pause', 'Pause download', act('pause')));
+      if (d.state === 'paused') row.append(dlButton('resume', 'Resume download', act('resume')));
+      if (d.state === 'progress' || d.state === 'paused') row.append(dlButton('cancel', 'Cancel download', act('cancel')));
+      if (d.state === 'failed') row.append(dlButton('retry', 'Try again', act('retry')));
+      if (d.state === 'done') row.append(dlButton('folder', 'Show in folder', act('show')));
       return row;
     });
     $('dl-list').replaceChildren(...rows);
   }
   $('dl-clear').addEventListener('click', () => send({ cmd: 'clear_downloads' }));
+  $('dl-all').addEventListener('click', () => send({ cmd: 'downloads' }));
 
   // ---- Renaming in place ----------------------------------------------------
 

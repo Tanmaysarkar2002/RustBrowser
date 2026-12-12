@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>Downloads</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ground: #E9E8E4; --surface: #FFFFFF; --line: #ECEAE5; --ink: #2A2A28; --ink-2: #5F5E5A; --ink-3: #A3A19B;
+    --accent: #3B5BDB; --accent-ink: #2B44A8; --accent-soft: #E9EDFB; --danger: #B3372B;
+  }
+  body.private { --ground: #E4E0EE; --accent: #6741D9; --accent-ink: #5032B0; --accent-soft: #ECE6FA; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ground); }
+  body { font: 13px/1.4 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); }
+  /* The page card, with the same rounded corners as the tab it covers. */
+  .page { height: 100%; background: var(--surface); border-radius: 10px; overflow-y: auto; }
+  .inner { max-width: 760px; margin: 0 auto; padding: 28px 32px 40px; }
+  header { display: flex; align-items: center; gap: 14px; }
+  h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.01em; flex: none; }
+  .search { flex: 1; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 10px; background: #F4F3F0; color: var(--ink-3); }
+  .search:focus-within { box-shadow: 0 0 0 2px var(--accent); background: var(--surface); }
+  .search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; font-size: 14px; color: var(--ink); }
+  button { font: inherit; border: 0; background: none; color: inherit; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .search input:focus-visible { outline: none; } /* the field's ring shows it */
+  .text-btn { flex: none; height: 32px; padding: 0 12px; border-radius: 8px; color: var(--accent-ink); font-weight: 550; }
+  .text-btn:hover { background: var(--accent-soft); }
+  .text-btn[hidden] { display: none; }
+  .close { flex: none; width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--ink-2); }
+  .close:hover { background: #F2F1EE; }
+  .options { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 14px 2px 6px; color: var(--ink-2); font-size: 12.5px; }
+  .options label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .options input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+  .note { color: var(--ink-3); text-align: right; }
+  .day { margin: 22px 2px 6px; font-size: 12px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
+  .row { display: flex; align-items: center; gap: 14px; padding: 10px 10px; border-radius: 12px; }
+  .row:hover { background: #F8F7F5; }
+  .type { flex: none; width: 40px; height: 40px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; letter-spacing: .02em; color: var(--ink-2); background: #EFEEEA; }
+  .info { flex: 1; min-width: 0; }
+  .name { font-size: 14px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.gone .name { color: var(--ink-3); text-decoration: line-through; }
+  .meta { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta .bad { color: var(--danger); }
+  .bar { height: 4px; margin-top: 6px; border-radius: 2px; background: #E6E4DF; overflow: hidden; }
+  .bar span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+  .row.paused .bar span { background: var(--ink-3); }
+  .bar.unknown span { width: 30%; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  .acts { flex: none; display: flex; gap: 4px; }
+  .act { width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--ink-2); }
+  .act:hover { background: #EDECE8; color: var(--ink); }
+  .empty { margin: 72px 0; text-align: center; color: var(--ink-3); }
+  .empty b { display: block; margin-bottom: 4px; font-size: 15px; color: var(--ink-2); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="page" id="page">
+  <div class="inner">
+    <header>
+      <h1>Downloads</h1>
+      <label class="search">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="Search downloads" aria-label="Search downloads">
+      </label>
+      <button class="text-btn" id="clear">Clear all</button>
+      <button class="close" id="close" aria-label="Close downloads" title="Close (Esc)">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <div class="options">
+      <label><input type="checkbox" id="ask"> Ask where to save each file</label>
+      <span class="note" id="note"></span>
+    </div>
+    <div id="list" role="list" aria-label="Downloads"></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const PREFIX = '%RB_UI_PREFIX%';
+  const send = (msg) => console.debug(PREFIX + JSON.stringify(msg));
+  const $ = (id) => document.getElementById(id);
+  let state = { items: [], private: false, saved: false, ask_where: false };
+
+  const ICONS = {
+    pause: '<path d="M9 5v14M15 5v14"/>',
+    resume: '<path d="M7 4l12 8-12 8z"/>',
+    cancel: '<path d="M6 6l12 12M18 6L6 18"/>',
+    retry: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
+    show: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    remove: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
+  };
+  const LABELS = { pause: 'Pause', resume: 'Resume', cancel: 'Cancel', retry: 'Download again', show: 'Show in folder', remove: 'Remove from list' };
+  const ACTIONS = {
+    progress: ['pause', 'cancel'], paused: ['resume', 'cancel'], done: ['show', 'remove'],
+    deleted: ['retry', 'remove'], cancelled: ['retry', 'remove'], failed: ['retry', 'remove'], interrupted: ['retry', 'remove'],
+  };
+
+  function size(n) {
+    if (n < 1024) return n + ' B';
+    const u = ['KB', 'MB', 'GB', 'TB'];
+    let i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+    return (n < 10 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+  }
+  function dayLabel(t) {
+    const d = new Date(t * 1000), now = new Date();
+    const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const days = Math.round((start(now) - start(d)) / 864e5);
+    if (days === 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    return d.toLocaleDateString(undefined, { weekday: days < 7 ? 'long' : undefined, day: 'numeric', month: 'long', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+  }
+  const time = (t) => new Date(t * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  function ext(name) {
+    const i = name.lastIndexOf('.');
+    return i > 0 && name.length - i <= 6 ? name.slice(i + 1).toUpperCase() : 'FILE';
+  }
+  function meta(d) {
+    const parts = [];
+    if (d.site) parts.push(d.site);
+    const bad = (text) => { const s = document.createElement('span'); s.className = 'bad'; s.textContent = text; return s; };
+    switch (d.state) {
+      case 'progress': parts.push(d.total ? `${size(d.received)} of ${size(d.total)}` : size(d.received)); break;
+      case 'paused': parts.push('Paused · ' + (d.total ? `${size(d.received)} of ${size(d.total)}` : size(d.received))); break;
+      case 'done': parts.push(size(d.received)); break;
+      case 'deleted': parts.push('File deleted'); break;
+      case 'cancelled': parts.push('Cancelled'); break;
+      case 'failed': parts.push(bad('Failed')); break;
+      case 'interrupted': parts.push(bad('Interrupted when Ferro closed')); break;
+    }
+    parts.push(time(d.started));
+    const el = document.createElement('div');
+    el.className = 'meta';
+    parts.forEach((p, i) => { if (i) el.append(' · '); el.append(p); });
+    return el;
+  }
+  function row(d) {
+    const r = document.createElement('div');
+    r.className = 'row ' + d.state + (['deleted', 'cancelled', 'failed', 'interrupted'].includes(d.state) ? ' gone' : '');
+    r.setAttribute('role', 'listitem');
+    r.dataset.id = d.id;
+    const type = document.createElement('div');
+    type.className = 'type';
+    type.textContent = ext(d.name);
+    const info = document.createElement('div');
+    info.className = 'info';
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = d.name;
+    name.title = d.name;
+    info.append(name, meta(d));
+    if (d.state === 'progress' || d.state === 'paused') {
+      const bar = document.createElement('div');
+      bar.className = 'bar' + (d.total ? '' : ' unknown');
+      const fill = document.createElement('span');
+      if (d.total) fill.style.width = (100 * d.received / d.total).toFixed(1) + '%';
+      bar.append(fill);
+      info.append(bar);
+    }
+    const acts = document.createElement('div');
+    acts.className = 'acts';
+    for (const a of ACTIONS[d.state] || []) {
+      const b = document.createElement('button');
+      b.className = 'act';
+      b.dataset.action = a;
+      b.title = LABELS[a];
+      b.setAttribute('aria-label', LABELS[a] + ': ' + d.name);
+      b.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[a] + '</svg>';
+      b.addEventListener('click', () => send({ cmd: 'download', id: d.id, action: a }));
+      acts.append(b);
+    }
+    r.append(type, info, acts);
+    return r;
+  }
+  function draw() {
+    const q = $('q').value.trim().toLowerCase();
+    const items = state.items.filter((d) => !q || d.name.toLowerCase().includes(q) || d.site.includes(q));
+    const out = [];
+    let day = null;
+    for (const d of items) {
+      const label = dayLabel(d.started);
+      if (label !== day) {
+        day = label;
+        const h = document.createElement('div');
+        h.className = 'day';
+        h.textContent = label;
+        out.push(h);
+      }
+      out.push(row(d));
+    }
+    if (!out.length) {
+      const e = document.createElement('div');
+      e.className = 'empty';
+      const b = document.createElement('b');
+      b.textContent = q ? 'No matching downloads' : 'No downloads yet';
+      e.append(b, q ? 'Try another name or site.' : 'Files you download appear here.');
+      out.push(e);
+    }
+    // Keep keyboard focus on the same button across updates.
+    const focused = document.activeElement;
+    const keep = focused && focused.dataset.action && [focused.closest('.row').dataset.id, focused.dataset.action];
+    $('list').replaceChildren(...out);
+    if (keep) {
+      const again = $('list').querySelector(`.row[data-id="${keep[0]}"] [data-action="${keep[1]}"]`);
+      if (again) again.focus();
+    }
+    $('clear').hidden = !state.items.some((d) => d.state !== 'progress' && d.state !== 'paused');
+  }
+
+  window.rb = {
+    render(s) {
+      state = s;
+      document.body.classList.toggle('private', !!s.private);
+      $('ask').checked = !!s.ask_where;
+      $('note').textContent = s.private
+        ? 'This list is forgotten when the private window closes. The files stay.'
+        : s.saved ? 'The list is saved encrypted on this device.' : 'The list is kept until Ferro closes.';
+      draw();
+    },
+    open() {
+      $('q').value = '';
+      draw();
+      $('q').focus();
+    },
+  };
+
+  $('q').addEventListener('input', draw);
+  $('clear').addEventListener('click', () => send({ cmd: 'clear_history' }));
+  $('close').addEventListener('click', () => send({ cmd: 'downloads_close' }));
+  $('ask').addEventListener('change', () => send({ cmd: 'ask_where_to_save', on: $('ask').checked }));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if ($('q').value) { $('q').value = ''; draw(); } else send({ cmd: 'downloads_close' });
+    } else if ((e.key === 'f' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && document.activeElement !== $('q'))) {
+      e.preventDefault();
+      $('q').focus();
+    }
+  });
+  draw();
+})();
+</script>
+</body>
+</html>

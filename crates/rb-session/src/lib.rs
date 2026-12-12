@@ -15,6 +15,7 @@
 //! Not saved: lifecycle states and page signals (they describe a running
 //! page).
 
+pub mod downloads;
 pub mod page_state;
 
 use rb_core::{Millis, TabId, WorkspaceId};
@@ -311,10 +312,17 @@ fn read(path: &Path) -> Result<Option<Session>, SessionError> {
 /// Write the session atomically and keep the previous one as a backup.
 /// The file is readable by the user only: it lists the sites they have open.
 pub fn save(path: &Path, session: &Session) -> io::Result<()> {
+    let json = serde_json::to_vec(session).map_err(io::Error::other)?;
+    write_atomic(path, &json, true)
+}
+
+/// Replace `path` with `bytes` so that a crash leaves either the old or the
+/// new file, never a mix. With `backup`, the old file is kept beside it.
+/// The file is readable by the user only.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8], backup: bool) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let json = serde_json::to_vec(session).map_err(io::Error::other)?;
     let tmp = temp_path(path);
     {
         let mut options = OpenOptions::new();
@@ -325,10 +333,10 @@ pub fn save(path: &Path, session: &Session) -> io::Result<()> {
             options.mode(0o600);
         }
         let mut file = options.open(&tmp)?;
-        file.write_all(&json)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
     }
-    if path.exists() {
+    if backup && path.exists() {
         fs::rename(path, backup_path(path))?;
     }
     fs::rename(&tmp, path)?;

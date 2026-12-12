@@ -116,23 +116,35 @@ const state = (o = {}) => ({
   // Downloads: hidden when empty, rows newest first, cancel and show-in-folder.
   check('no downloads panel when empty', !(await p.locator('#downloads').isVisible()));
   await p.evaluate((s) => rb.render(s), state({ downloads: [
-    { id: 1, name: 'report.pdf', received: 200000, total: 200000, state: 'done' },
-    { id: 2, name: 'big video.mp4', received: 5e6, total: 2e7, state: 'progress' },
-    { id: 3, name: '<img src=x onerror=alert(1)>.zip', received: 10, total: null, state: 'progress' },
+    { id: 1, name: 'report.pdf', site: 'a.example', started: 1, received: 200000, total: 200000, state: 'done' },
+    { id: 2, name: 'big video.mp4', site: 'a.example', started: 2, received: 5e6, total: 2e7, state: 'progress' },
+    { id: 3, name: '<img src=x onerror=alert(1)>.zip', site: '', started: 3, received: 10, total: null, state: 'progress' },
+    { id: 4, name: 'paused.iso', site: '', started: 4, received: 10, total: 40, state: 'paused' },
+    { id: 5, name: 'broken.bin', site: '', started: 5, received: 10, total: 40, state: 'failed' },
   ] }));
   check('downloads panel shown', await p.locator('#downloads').isVisible());
   const names = await p.locator('.dl .name').allTextContents();
-  check('newest first, names as text', names[0] === '<img src=x onerror=alert(1)>.zip' && names[2] === 'report.pdf' && await p.locator('.dl img').count() === 0);
+  check('newest first, names as text', names[2] === '<img src=x onerror=alert(1)>.zip' && names[4] === 'report.pdf' && await p.locator('.dl img').count() === 0);
   check('progress text', (await p.locator('.dl.progress .sub').nth(1).textContent()).includes(' of '));
-  const w = await p.locator('.dl.progress .prog span').nth(1).evaluate((e) => e.style.width); check('progress bar width ' + w, w === '25%');
+  const w = await p.locator('.dl.progress .prog span').nth(1).evaluate((e) => e.style.width);
+  check('progress bar width', w === '25%');
   check('unknown size bar', await p.locator('.dl.progress .prog.unknown').count() === 1);
-  await p.locator('.dl.progress').nth(1).locator('button').click();
-  check('cancel msg', last() === JSON.stringify({ cmd: 'cancel_download', id: 2 }));
+  await p.locator('.dl.progress').nth(1).locator('button[aria-label="Cancel download"]').click();
+  check('cancel msg', last() === JSON.stringify({ cmd: 'download', id: 2, action: 'cancel' }));
+  await p.locator('.dl.progress').nth(1).locator('button[aria-label="Pause download"]').click();
+  check('pause msg', last() === JSON.stringify({ cmd: 'download', id: 2, action: 'pause' }));
+  await p.locator('.dl.paused button[aria-label="Resume download"]').click();
+  check('resume msg', last() === JSON.stringify({ cmd: 'download', id: 4, action: 'resume' }));
+  check('paused text', (await p.locator('.dl.paused .sub').textContent()).startsWith('Paused'));
+  await p.locator('.dl.failed button').click();
+  check('retry msg', last() === JSON.stringify({ cmd: 'download', id: 5, action: 'retry' }));
   await p.locator('.dl.done button').click();
-  check('show in folder msg', last() === JSON.stringify({ cmd: 'show_download', id: 1 }));
+  check('show in folder msg', last() === JSON.stringify({ cmd: 'download', id: 1, action: 'show' }));
+  await p.click('#dl-all');
+  check('open downloads page msg', last() === JSON.stringify({ cmd: 'downloads' }));
   await p.click('#dl-clear');
   check('clear msg', last() === JSON.stringify({ cmd: 'clear_downloads' }));
-  await p.evaluate((s) => rb.render(s), state({ downloads: [{ id: 2, name: 'a', received: 1, total: 2, state: 'progress' }] }));
+  await p.evaluate((s) => rb.render(s), state({ downloads: [{ id: 2, name: 'a', site: '', started: 1, received: 1, total: 2, state: 'progress' }] }));
   check('no clear while only running', !(await p.locator('#dl-clear').isVisible()));
   await b.close();
   if (failed) process.exitCode = 1;

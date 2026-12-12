@@ -22,3 +22,7 @@ serde.workspace = true
 
 [lints]
 workspace = true
+
+# The quarantine mark on downloaded files (ADR 0011).
+[target.'cfg(target_os = "macos")'.dependencies]
+xattr = "1"

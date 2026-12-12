@@ -1,6 +1,7 @@
 //! The CEF-backed shell (Linux). See `main.rs` for usage.
 
 use crate::corners::{self, Corner};
+use crate::downloads::{self, DownloadStore};
 use crate::palette::{self, Action, Cmd};
 use crate::scenario::Scenario;
 use crate::ui::{self, UiCommand, UiGroup, UiMemory, UiState, UiTab, UiWorkspace};
@@ -8,9 +9,7 @@ use cef::*;
 use rb_browser::Browser;
 use rb_core::{GroupId, Millis, Pressure, WorkspaceId};
 use rb_engine::{Command, Engine};
-use rb_engine_cef::{
-    CefEngine, ContentStyle, DownloadState, Shared, Shortcut, UI_MESSAGE_PREFIX, WindowKey,
-};
+use rb_engine_cef::{CefEngine, ContentStyle, Shared, Shortcut, UI_MESSAGE_PREFIX, WindowKey};
 use rb_lifecycle::{Policy, SystemInfo};
 use rb_privacy::PrivacyEngine;
 use std::cell::{Cell, RefCell};
@@ -31,6 +30,7 @@ const MEMORY_EVERY_TICKS: u32 = 5;
 const SIDEBAR_HTML: &str = include_str!("ui/sidebar.html");
 const TOOLBAR_HTML: &str = include_str!("ui/toolbar.html");
 const PALETTE_HTML: &str = include_str!("ui/palette.html");
+const DOWNLOADS_HTML: &str = include_str!("ui/downloads.html");
 const PALETTE_WIDTH: i32 = 620;
 /// Gap between the toolbar and the command bar.
 const PALETTE_TOP: i32 = 28;
@@ -144,6 +144,14 @@ struct Shell {
     quit_deadline: Option<Instant>,
     session: Option<SessionFile>,
     palette: Option<Palette>,
+    /// The downloads page: a UI view over the tab content, hidden until
+    /// opened (Ctrl+J, the toolbar button, the command bar).
+    downloads_page: Option<DownloadsPage>,
+    /// This window's downloads and their history.
+    downloads: DownloadStore,
+    /// The window was asked to close with downloads running: the toolbar
+    /// asks first. Holds how many were running.
+    close_warning: Cell<Option<usize>>,
     /// Masks that round the cards' corners, in `Corner::ALL` order: four for
     /// the page, then four for docked DevTools.
     corners: Vec<OverlayController>,
@@ -161,6 +169,17 @@ struct Palette {
     height: i32,
     /// Screenshot requested for the backdrop, not yet arrived.
     backdrop: Option<i32>,
+}
+
+/// The downloads page's view, in a window overlay.
+struct DownloadsPage {
+    /// Arrives after the sidebar loads (see `Shell::ui`).
+    view: Option<BrowserView>,
+    slot: Panel,
+    overlay: OverlayController,
+    open: bool,
+    /// Last state sent to the page.
+    sent: String,
 }
 
 /// Where the session is saved, and what was saved last.
@@ -196,6 +215,47 @@ thread_local! {
     static NEXT_WINDOW: Cell<WindowKey> = const { Cell::new(0) };
     /// The tick loop is running (it serves every window).
     static TICKING: Cell<bool> = const { Cell::new(false) };
+    /// Ferro's own settings file (next to the session), if any.
+    static SETTINGS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Ferro's settings, apart from the session: one JSON object.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct FerroSettings {
+    /// Show the save dialog for each download.
+    #[serde(default)]
+    ask_where_to_save: bool,
+}
+
+fn load_settings(path: &std::path::Path) -> FerroSettings {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+            warn!(error = %e, "ignoring a damaged settings file");
+            FerroSettings::default()
+        }),
+        Err(_) => FerroSettings::default(),
+    }
+}
+
+fn ask_where_to_save() -> bool {
+    SETTINGS
+        .with(|s| s.borrow().as_deref().map(load_settings))
+        .unwrap_or_default()
+        .ask_where_to_save
+}
+
+fn set_ask_where_to_save(on: bool) {
+    CefEngine::set_ask_where_to_save(on);
+    SETTINGS.with(|s| {
+        if let Some(path) = s.borrow().as_deref() {
+            let mut settings = load_settings(path);
+            settings.ask_where_to_save = on;
+            let json = serde_json::to_string_pretty(&settings).unwrap_or_default();
+            if let Err(e) = std::fs::write(path, json) {
+                warn!(error = %e, "could not save settings");
+            }
+        }
+    });
 }
 
 pub fn run() -> ExitCode {
@@ -220,7 +280,10 @@ pub fn run() -> ExitCode {
         .init();
 
     // Before Chromium reads the profile.
-    if let Err(e) = crate::profile_prefs::write(std::path::Path::new(&profile_dir())) {
+    if let Err(e) = crate::profile_prefs::write(
+        std::path::Path::new(&profile_dir()),
+        &rb_engine_cef::downloads::download_dir(),
+    ) {
         warn!(error = %e, "could not set privacy preferences");
     }
 
@@ -278,6 +341,11 @@ fn read_config(cmd_line: &CommandLine) -> Config {
                 PathBuf::from(custom)
             })
         };
+    if let Some(dir) = session.as_deref().and_then(std::path::Path::parent) {
+        let path = dir.join("settings.json");
+        CefEngine::set_ask_where_to_save(load_settings(&path).ask_where_to_save);
+        SETTINGS.with(|s| *s.borrow_mut() = Some(path));
+    }
     let page_state_key = match &session {
         Some(path) if cmd_line.has_switch(Some(&CefString::from("no-page-state"))) == 0 => {
             let keychain = rb_vault::OsKeychain::for_profile(&path.to_string_lossy());
@@ -762,6 +830,7 @@ impl Shell {
                     Cmd::SleepOthers => Some(Shortcut::SleepOthers),
                     Cmd::DevTools => Some(Shortcut::DevTools),
                     Cmd::NewPrivateWindow => Some(Shortcut::NewPrivateWindow),
+                    Cmd::Downloads => Some(Shortcut::Downloads),
                     _ => None,
                 };
                 match (shortcut, cmd, active) {
@@ -813,7 +882,166 @@ impl Shell {
     /// Bring the window title and the sidebar up to date.
     fn refresh(&mut self) {
         self.update_title();
+        self.sync_downloads();
         self.push_ui();
+        self.push_downloads_page();
+    }
+
+    /// Fold the engine's downloads into the history, and save it when one
+    /// finishes.
+    fn sync_downloads(&mut self) {
+        let live = self.browser.engine().downloads();
+        let page_open = self.downloads_page.as_ref().is_some_and(|p| p.open);
+        self.downloads.sync(&live, page_open);
+        self.downloads.save_if_dirty();
+        if self.close_warning.get().is_some() {
+            let running = self.browser.engine().running_downloads();
+            self.close_warning.set((running > 0).then_some(running));
+        }
+    }
+
+    fn run_in_downloads(&self, code: &str) {
+        if let Some(frame) = self
+            .downloads_page
+            .as_ref()
+            .and_then(|p| p.view.as_ref())
+            .and_then(|v| v.browser())
+            .and_then(|b| b.main_frame())
+        {
+            frame.execute_java_script(Some(&CefString::from(code)), None, 0);
+        }
+    }
+
+    fn push_downloads_page(&mut self) {
+        if !self.downloads_page.as_ref().is_some_and(|p| p.open) {
+            return;
+        }
+        self.place_downloads_page();
+        let page = ui::UiDownloadsPage {
+            private: self.private,
+            items: self.downloads.page(),
+            saved: self.downloads.saved(),
+            ask_where: ask_where_to_save(),
+        };
+        let json = serde_json::to_string(&page).unwrap_or_default();
+        if self.downloads_page.as_ref().is_some_and(|p| p.sent == json) {
+            return;
+        }
+        // JSON is a valid JS expression; names are rendered as text.
+        self.run_in_downloads(&format!("window.rb && rb.render({json});"));
+        if let Some(p) = self.downloads_page.as_mut() {
+            p.sent = json;
+        }
+    }
+
+    fn place_downloads_page(&self) {
+        if let Some(p) = &self.downloads_page {
+            p.overlay.set_bounds(Some(&self.page_rect()));
+        }
+    }
+
+    fn toggle_downloads_page(&mut self) {
+        match self.downloads_page.as_ref().map(|p| p.open) {
+            Some(true) => self.close_downloads_page(),
+            Some(false) => self.open_downloads_page(),
+            None => {}
+        }
+    }
+
+    fn open_downloads_page(&mut self) {
+        self.close_palette(false);
+        self.place_downloads_page();
+        let Some(p) = self.downloads_page.as_mut() else {
+            return;
+        };
+        p.open = true;
+        p.sent.clear();
+        p.overlay.set_visible(1);
+        if let Some(view) = &p.view {
+            View::from(view).request_focus();
+        }
+        self.downloads.unseen = false;
+        self.push_downloads_page();
+        self.run_in_downloads("rb.open()");
+    }
+
+    fn close_downloads_page(&mut self) {
+        let Some(p) = self.downloads_page.as_mut() else {
+            return;
+        };
+        if !p.open {
+            return;
+        }
+        p.open = false;
+        p.overlay.set_visible(0);
+        self.focus_active();
+    }
+
+    /// Act on history entry `id`, from the sidebar or the downloads page.
+    fn download_action(&mut self, id: u64, action: ui::DownloadAction) -> Result<(), String> {
+        use ui::DownloadAction as A;
+        let cef = self.downloads.cef_id(id);
+        let record = self
+            .downloads
+            .history
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("no download {id}"))?;
+        let engine = self.browser.engine();
+        match (action, cef) {
+            (A::Cancel, Some(c)) => engine.cancel_download(c),
+            (A::Pause, Some(c)) => engine.pause_download(c),
+            (A::Resume, Some(c)) => {
+                engine.resume_download(c);
+            }
+            (A::Show, _) => {
+                let path = if record.path.exists() {
+                    record.path.clone()
+                } else {
+                    // Gone: show the folder it was in.
+                    record.path.parent().map(PathBuf::from).unwrap_or_default()
+                };
+                show_in_folder(&path);
+            }
+            (A::Remove, _) => {
+                if let Some(c) = self.downloads.remove(id) {
+                    self.browser.engine().remove_download(c);
+                }
+                self.downloads.save_if_dirty();
+            }
+            (A::Retry, _) => {
+                // This run's failed download: Chromium resumes it.
+                let failed = record.state == rb_session::downloads::RecordState::Failed;
+                if failed && cef.is_some_and(|c| engine.resume_download(c)) {
+                    return Ok(());
+                }
+                if !downloads::can_fetch_again(&record.url) {
+                    return Err("this download cannot be fetched again".into());
+                }
+                // Through a loaded tab of this window, so it uses this
+                // window's profile.
+                let tab = self.active().filter(|id| {
+                    self.browser
+                        .tabs()
+                        .tab(*id)
+                        .is_ok_and(|t| t.state.is_loaded())
+                });
+                let tab = tab.ok_or("open a page in this window to download again")?;
+                self.browser
+                    .engine()
+                    .start_download(tab, &record.url)
+                    .map_err(|e| e.to_string())?;
+                if record.state != rb_session::downloads::RecordState::Done {
+                    // The new download replaces the one that did not finish.
+                    if let Some(c) = self.downloads.remove(id) {
+                        self.browser.engine().remove_download(c);
+                    }
+                    self.downloads.save_if_dirty();
+                }
+            }
+            _ => return Err(format!("download {id} is not running")),
+        }
+        Ok(())
     }
 
     fn ui_state(&self) -> UiState {
@@ -889,24 +1117,10 @@ impl Shell {
             groups,
             workspace: self.workspace.0,
             workspaces,
-            downloads: self
-                .browser
-                .engine()
-                .downloads()
-                .into_iter()
-                .map(|d| ui::UiDownload {
-                    id: d.id,
-                    name: d.name(),
-                    received: d.received,
-                    total: d.total,
-                    state: match d.state {
-                        DownloadState::InProgress => "progress",
-                        DownloadState::Complete => "done",
-                        DownloadState::Cancelled => "cancelled",
-                        DownloadState::Failed => "failed",
-                    },
-                })
-                .collect(),
+            downloads: self.downloads.panel(&self.browser.engine().downloads()),
+            downloads_button: self.downloads.button(),
+            downloads_open: self.downloads_page.as_ref().is_some_and(|p| p.open),
+            close_warning: self.close_warning.get(),
             prompt: active
                 .and_then(|id| self.browser.engine().prompt_for(id))
                 .map(|p| ui::UiPrompt {
@@ -946,6 +1160,7 @@ impl Shell {
         for (id, name, html) in [
             (1, "ferro-toolbar", TOOLBAR_HTML),
             (2, "ferro-palette", PALETTE_HTML),
+            (3, "ferro-downloads", DOWNLOADS_HTML),
         ] {
             let html = serde_json::to_string(&html.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX))
                 .unwrap_or_default();
@@ -976,6 +1191,15 @@ impl Shell {
                 self.toolbar_slot.layout();
                 self.toolbar = Some(view);
             }
+            "ferro-downloads" => match self.downloads_page.as_mut() {
+                Some(p) if p.view.is_none() => {
+                    p.slot.add_child_view(Some(&mut v));
+                    p.slot.layout();
+                    p.view = Some(view);
+                    p.sent.clear();
+                }
+                _ => warn!(name, "unexpected UI view"),
+            },
             "ferro-palette" => match self.palette.as_mut() {
                 Some(p) if p.view.is_none() => {
                     p.slot.add_child_view(Some(&mut v));
@@ -1061,18 +1285,39 @@ impl Shell {
                 self.focus_active();
                 Ok(())
             }
-            UiCommand::CancelDownload { id } => {
-                self.browser.engine().cancel_download(id);
-                Ok(())
-            }
-            UiCommand::ShowDownload { id } => {
-                if let Some(path) = self.browser.engine().download_path(id) {
-                    show_in_folder(&path);
-                }
-                Ok(())
-            }
+            UiCommand::Download { id, action } => self.download_action(id, action),
             UiCommand::ClearDownloads => {
                 self.browser.engine().clear_downloads();
+                Ok(())
+            }
+            UiCommand::ClearHistory => {
+                for cef in self.downloads.clear() {
+                    self.browser.engine().remove_download(cef);
+                }
+                self.downloads.save_if_dirty();
+                Ok(())
+            }
+            UiCommand::Downloads => {
+                self.toggle_downloads_page();
+                Ok(())
+            }
+            UiCommand::DownloadsClose => {
+                self.close_downloads_page();
+                Ok(())
+            }
+            UiCommand::AskWhereToSave { on } => {
+                set_ask_where_to_save(on);
+                Ok(())
+            }
+            UiCommand::CloseWarning { close } => {
+                self.close_warning.set(None);
+                if close {
+                    // Closing cancels the running downloads (and deletes
+                    // their partial files).
+                    self.close_requested = true;
+                } else {
+                    self.focus_active();
+                }
                 Ok(())
             }
             UiCommand::DevTools => {
@@ -1361,6 +1606,10 @@ impl Shell {
             }
             Shortcut::NewPrivateWindow => {
                 open_private_window();
+                Ok(())
+            }
+            Shortcut::Downloads => {
+                self.toggle_downloads_page();
                 Ok(())
             }
             Shortcut::DevTools => match self.active() {
@@ -1693,6 +1942,22 @@ fn on_page_layout() {
     }
 }
 
+/// The downloads page's view, in a window overlay (hidden until opened).
+fn create_downloads_page(window: &Window) -> Option<DownloadsPage> {
+    let slot = panel_create(None)?;
+    slot.set_to_fill_layout();
+    let mut v = View::from(&slot);
+    let overlay = window.add_overlay_view(Some(&mut v), DockingMode::CUSTOM, 1)?;
+    overlay.set_visible(0);
+    Some(DownloadsPage {
+        view: None,
+        slot,
+        overlay,
+        open: false,
+        sent: String::new(),
+    })
+}
+
 /// The command bar's view, in a window overlay (hidden until opened).
 fn create_palette(window: &Window) -> Option<Palette> {
     // A windowed CEF view cannot be transparent (only off-screen rendering
@@ -1838,7 +2103,18 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
     }
 
     let corners = create_corners(&window, ground);
+    // Under the command bar, so Ctrl+K works over the downloads page.
+    let downloads_page = create_downloads_page(&window);
     let palette = create_palette(&window);
+    // The main window's history is saved encrypted next to the session;
+    // without a key (or in a private window) it stays in memory.
+    let history_file = config
+        .session
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .zip(config.page_state_key.clone())
+        .map(|(dir, key)| (dir.join("downloads.bin"), key));
+    let downloads = DownloadStore::load(history_file);
     let Some(engine) = CefEngine::new(content, dock, shared, config.style, private) else {
         // Never fall back to the main profile for a private window.
         error!("could not create an in-memory profile; not opening the private window");
@@ -1873,6 +2149,9 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         quit_asked: Cell::new(false),
         quit_deadline: None,
         palette,
+        downloads_page,
+        downloads,
+        close_warning: Cell::new(None),
         corners,
         session: config.session.clone().map(|path| SessionFile {
             path,
@@ -2020,6 +2299,17 @@ wrap_window_delegate! {
                 if !app.closing.get() && app.browser.engine().devtools_closed_recently() {
                     debug!("refusing the window close that follows closing DevTools");
                     return 0;
+                }
+                if !app.closing.get() && !app.quit_asked.get() {
+                    // Ask before cancelling running downloads.
+                    let running = app.browser.engine().running_downloads();
+                    if running > 0 {
+                        if app.close_warning.replace(Some(running)).is_none() {
+                            info!(running, "close asked with downloads running");
+                            kick_quit();
+                        }
+                        return 0;
+                    }
                 }
                 if !app.closing.get() {
                     if app.session.as_ref().is_some_and(SessionFile::page_state_on) {

@@ -34,20 +34,55 @@ pub struct UiState {
     pub workspace: u64,
     pub workspaces: Vec<UiWorkspace>,
     pub memory: UiMemory,
-    /// This window's downloads, oldest first.
+    /// This window's downloads of this run, oldest first (the sidebar).
     pub downloads: Vec<UiDownload>,
+    /// The toolbar's downloads button.
+    pub downloads_button: UiDownloadsButton,
+    /// The downloads page is open.
+    pub downloads_open: bool,
     /// A permission request from the active tab, waiting for an answer.
     pub prompt: Option<UiPrompt>,
+    /// The window was asked to close while this many downloads still run:
+    /// the toolbar asks whether to close anyway.
+    pub close_warning: Option<usize>,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct UiDownload {
-    pub id: u32,
+    /// The download's id in the history.
+    pub id: u64,
     pub name: String,
+    /// The site it came from ("files.example"), empty if not a web address.
+    pub site: String,
+    /// Seconds since the Unix epoch.
+    pub started: u64,
     pub received: i64,
     pub total: Option<i64>,
-    /// "progress", "done", "cancelled" or "failed".
+    /// "progress", "paused", "done", "cancelled", "failed", "interrupted"
+    /// (Ferro stopped first) or "deleted" (done, but the file is gone).
     pub state: &'static str,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct UiDownloadsButton {
+    /// Any download in this window's list or history: the button shows.
+    pub any: bool,
+    pub running: usize,
+    /// Share done of the running downloads (0..1), if their sizes are known.
+    pub progress: Option<f64>,
+    /// A download finished since the page was last opened.
+    pub unseen: bool,
+}
+
+/// What the downloads page renders.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiDownloadsPage {
+    pub private: bool,
+    /// Newest first.
+    pub items: Vec<UiDownload>,
+    /// The history is saved (encrypted) across restarts.
+    pub saved: bool,
+    pub ask_where: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -248,15 +283,41 @@ pub enum UiCommand {
         id: u64,
         allow: bool,
     },
-    CancelDownload {
-        id: u32,
+    /// Act on download `id` (its history id).
+    Download {
+        id: u64,
+        action: DownloadAction,
     },
-    /// Show a finished download in the file manager (never open it).
-    ShowDownload {
-        id: u32,
-    },
-    /// Forget finished downloads; their files stay.
+    /// Forget finished downloads in the sidebar; they stay in the history.
     ClearDownloads,
+    /// Forget every finished download in the history; the files stay.
+    ClearHistory,
+    /// Open or close the downloads page.
+    Downloads,
+    DownloadsClose,
+    /// Show the save dialog for each download.
+    AskWhereToSave {
+        on: bool,
+    },
+    /// The answer to "downloads are still running": close and cancel them
+    /// (true), or keep the window open.
+    CloseWarning {
+        close: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadAction {
+    Cancel,
+    Pause,
+    Resume,
+    /// Resume a failed download, or download it again.
+    Retry,
+    /// Take it off the list; the file stays.
+    Remove,
+    /// Show it in the file manager (never open it).
+    Show,
 }
 
 pub fn parse_command(body: &str) -> Result<UiCommand, serde_json::Error> {
@@ -412,8 +473,16 @@ mod tests {
         );
         assert!(parse_command(r#"{"cmd":"permission","id":3}"#).is_err());
         assert_eq!(
-            parse_command(r#"{"cmd":"show_download","id":9}"#).unwrap(),
-            UiCommand::ShowDownload { id: 9 }
+            parse_command(r#"{"cmd":"download","id":9,"action":"retry"}"#).unwrap(),
+            UiCommand::Download {
+                id: 9,
+                action: DownloadAction::Retry
+            }
+        );
+        assert!(parse_command(r#"{"cmd":"download","id":9,"action":"open"}"#).is_err());
+        assert_eq!(
+            parse_command(r#"{"cmd":"close_warning","close":true}"#).unwrap(),
+            UiCommand::CloseWarning { close: true }
         );
         assert_eq!(
             parse_command(r#"{"cmd":"move_tab","tab":2,"before":null,"group":7}"#).unwrap(),
@@ -545,7 +614,10 @@ mod tests {
                 hidden: 0,
             },
             downloads: vec![],
+            downloads_button: UiDownloadsButton::default(),
+            downloads_open: false,
             prompt: None,
+            close_warning: None,
         };
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains(r#""state":"active""#));

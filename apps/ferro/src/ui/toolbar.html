@@ -52,6 +52,25 @@
   .prompt .block:hover:not(:disabled) { background: rgba(0,0,0,.1); }
   .prompt .allow { background: var(--accent); color: #fff; }
   .prompt .allow:hover:not(:disabled) { background: var(--accent-ink); }
+  /* Closing with downloads running: asked here, like a permission. */
+  .bar.warning .address, .bar.warning .prompt { display: none; }
+  .bar.warning .closewarn { display: flex; }
+  .closewarn .pico { color: #B4531F; }
+
+  /* Downloads: a ring shows how far the running ones are; a dot marks one
+     finished since the page was last opened. */
+  .dl-btn { position: relative; }
+  .dl-btn[hidden] { display: none; }
+  .dl-btn .ring { position: absolute; inset: 3px; transform: rotate(-90deg); }
+  .dl-btn .ring circle { fill: none; stroke-width: 2.4; }
+  .dl-btn .ring .track { stroke: rgba(0,0,0,.08); }
+  .dl-btn .ring .done { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset .3s; }
+  .dl-btn:not(.running) .ring { display: none; }
+  .dl-btn.running { color: var(--accent-ink); }
+  .dl-btn.running.unknown .ring .done { animation: spin 1.1s linear infinite; transform-origin: 13px 13px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .dl-btn .dot { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--ground); display: none; }
+  .dl-btn.unseen .dot { display: block; }
 </style>
 </head>
 <body>
@@ -71,6 +90,17 @@
     <button class="block" id="prompt-block">Block</button>
     <button class="allow" id="prompt-allow">Allow</button>
   </div>
+  <div class="prompt closewarn" id="closewarn" role="alertdialog" aria-labelledby="closewarn-text">
+    <span class="pico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></span>
+    <span class="ptext" id="closewarn-text"></span>
+    <button class="block" id="closewarn-keep">Keep window open</button>
+    <button class="allow" id="closewarn-close">Close and cancel</button>
+  </div>
+  <button class="icon-btn dl-btn" id="downloads" aria-label="Downloads" aria-pressed="false" title="Downloads (Ctrl J)" hidden>
+    <svg class="ring" aria-hidden="true" viewBox="0 0 26 26"><circle class="track" cx="13" cy="13" r="11"/><circle class="done" id="dl-ring" cx="13" cy="13" r="11"/></svg>
+    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v10M7.5 10.5L12 15l4.5-4.5M6 19h12"/></svg>
+    <span class="dot"></span>
+  </button>
   <button class="icon-btn" id="devtools" aria-label="Developer tools" aria-pressed="false" title="Developer tools (F12)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></svg></button>
 </div>
 
@@ -121,6 +151,8 @@
         ? `Shields: ${s.blocked} ads and trackers blocked on this page`
         : 'Shields are off (no filter lists loaded)';
       renderPrompt(s.prompt);
+      renderDownloads(s.downloads_button || {}, !!s.downloads_open);
+      renderCloseWarning(s.close_warning);
     },
     focusAddress() {
       input.focus();
@@ -157,6 +189,47 @@
     armTimer = setTimeout(() => { $('prompt-allow').disabled = false; $('prompt-block').disabled = false; }, 600);
   }
   const answer = (allow) => { if (promptId != null) send({ cmd: 'permission', id: promptId, allow }); };
+  // ---- Downloads button --------------------------------------------------------
+  const RING = 2 * Math.PI * 11;
+  $('dl-ring').style.strokeDasharray = RING.toFixed(2);
+  function renderDownloads(b, open) {
+    const btn = $('downloads');
+    btn.hidden = !b.any;
+    btn.setAttribute('aria-pressed', String(open));
+    btn.classList.toggle('running', b.running > 0);
+    btn.classList.toggle('unknown', b.running > 0 && b.progress == null);
+    btn.classList.toggle('unseen', !!b.unseen);
+    const p = b.progress == null ? 0.25 : b.progress;
+    $('dl-ring').style.strokeDashoffset = (RING * (1 - p)).toFixed(2);
+    const label = b.running
+      ? `${b.running} download${b.running > 1 ? 's' : ''} running` + (b.progress == null ? '' : `, ${Math.round(100 * b.progress)}%`)
+      : b.unseen ? 'Downloads: a download finished' : 'Downloads';
+    btn.setAttribute('aria-label', label);
+    btn.title = label + ' (Ctrl J)';
+  }
+  $('downloads').addEventListener('click', () => send({ cmd: 'downloads' }));
+
+  // ---- Close warning -----------------------------------------------------------
+  let warning = null;
+  let warnTimer = null;
+  function renderCloseWarning(n) {
+    document.querySelector('.bar').classList.toggle('warning', n != null);
+    if (n == null) { warning = null; return; }
+    if (warning === n) return;
+    const fresh = warning == null;
+    warning = n;
+    $('closewarn-text').textContent = `${n} download${n > 1 ? 's are' : ' is'} still running. Closing the window cancels ${n > 1 ? 'them' : 'it'}.`;
+    if (fresh) {
+      // As with permission prompts: a click already on its way cannot answer.
+      $('closewarn-close').disabled = true;
+      $('closewarn-keep').disabled = true;
+      clearTimeout(warnTimer);
+      warnTimer = setTimeout(() => { $('closewarn-close').disabled = false; $('closewarn-keep').disabled = false; $('closewarn-keep').focus(); }, 600);
+    }
+  }
+  $('closewarn-close').addEventListener('click', () => send({ cmd: 'close_warning', close: true }));
+  $('closewarn-keep').addEventListener('click', () => send({ cmd: 'close_warning', close: false }));
+
   $('prompt-allow').addEventListener('click', () => answer(true));
   $('prompt-block').addEventListener('click', () => answer(false));
 

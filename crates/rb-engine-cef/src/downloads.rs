@@ -142,12 +142,18 @@ pub enum DownloadState {
 pub struct Download {
     /// CEF's id, unique within the window's profile.
     pub id: u32,
-    /// Where it is saved (the final name, not Chromium's partial file).
+    /// Where it is saved (the final name, not the partial file).
     pub path: PathBuf,
+    /// Where it was downloaded from, to download it again.
+    pub url: String,
+    /// When it started, in seconds since the Unix epoch.
+    pub started: u64,
     pub received: i64,
     /// `None` when the server did not say.
     pub total: Option<i64>,
     pub state: DownloadState,
+    /// Paused by the user (still `InProgress`).
+    pub paused: bool,
 }
 
 impl Download {
@@ -167,6 +173,7 @@ impl fmt::Debug for Download {
             .field("received", &self.received)
             .field("total", &self.total)
             .field("state", &self.state)
+            .field("paused", &self.paused)
             .finish()
     }
 }
@@ -194,13 +201,25 @@ impl DownloadList {
     /// Record progress. Returns true if anything changed.
     pub fn update(&mut self, d: Download) -> bool {
         match self.items.iter_mut().find(|i| i.id == d.id) {
-            Some(item) if *item == d => false,
             Some(item) => {
-                // A finished download keeps its final state.
-                if item.state == DownloadState::InProgress {
-                    *item = d;
+                // Complete and cancelled are final. A failed download can
+                // be resumed, and is in progress again. Where it is saved,
+                // where it came from and when it started are set once.
+                if !matches!(
+                    item.state,
+                    DownloadState::InProgress | DownloadState::Failed
+                ) {
+                    return false;
                 }
-                true
+                let merged = Download {
+                    path: item.path.clone(),
+                    url: item.url.clone(),
+                    started: item.started,
+                    ..d
+                };
+                let changed = *item != merged;
+                *item = merged;
+                changed
             }
             None => {
                 self.items.push(d);
@@ -220,13 +239,85 @@ impl DownloadList {
     pub fn clear_finished(&mut self) {
         self.items.retain(|d| d.state == DownloadState::InProgress);
     }
+
+    /// Forget one finished download (the file stays).
+    pub fn remove(&mut self, id: u32) -> bool {
+        let before = self.items.len();
+        self.items
+            .retain(|d| d.id != id || d.state == DownloadState::InProgress);
+        self.items.len() != before
+    }
+
+    /// Change where a download is saved (after its partial file is renamed,
+    /// or the user picked a place).
+    pub fn set_path(&mut self, id: u32, path: PathBuf) {
+        if let Some(d) = self.items.iter_mut().find(|d| d.id == id) {
+            self.reserved.insert(path.clone());
+            d.path = path;
+        }
+    }
+
+    /// Whether `path` is free for a finished download to be renamed to.
+    pub fn is_free(&self, path: &Path, own: u32) -> bool {
+        !path.exists()
+            && !self
+                .items
+                .iter()
+                .any(|d| d.id != own && d.path == path && d.state != DownloadState::Cancelled)
+    }
 }
 
-/// Chromium's partial file next to `path`.
-fn partial(path: &Path) -> PathBuf {
+/// Where a download is written until it is complete: the final name plus
+/// `.crdownload`, as in Chrome. If Ferro or the system crashes mid-way, what
+/// is left is plainly a partial file, never a truncated file under the
+/// final name.
+pub fn partial(path: &Path) -> PathBuf {
     let mut p = path.as_os_str().to_owned();
     p.push(".crdownload");
     PathBuf::from(p)
+}
+
+/// The complete file at `partial` takes its final name: `wanted`, or the
+/// next free name if something took `wanted` meanwhile. Returns where it is.
+pub fn finish(
+    partial: &Path,
+    wanted: &Path,
+    free: impl Fn(&Path) -> bool,
+) -> std::io::Result<PathBuf> {
+    let dir = wanted.parent().unwrap_or(Path::new("."));
+    let name = wanted
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let target = unique_path(dir, &name, |p| !free(p));
+    std::fs::rename(partial, &target)?;
+    Ok(target)
+}
+
+/// Mark a finished download as coming from the internet, so the system
+/// warns before it is run (Windows SmartScreen and Office's Protected View,
+/// macOS Gatekeeper). The mark names no site or address: only that the
+/// file was downloaded, and by Ferro. Linux has no such convention.
+pub fn mark_downloaded(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        // An NTFS alternate data stream; zone 3 is "Internet".
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        std::fs::write(PathBuf::from(stream), "[ZoneTransfer]\r\nZoneId=3\r\n")?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // flags;hex time;agent;event id. 0081 = downloaded, not yet opened.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let value = format!("0081;{now:x};Ferro;");
+        xattr::set(path, "com.apple.quarantine", value.as_bytes())?;
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = path;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -291,9 +382,12 @@ mod tests {
         let d = |state, received| Download {
             id: 1,
             path: PathBuf::from("/d/f"),
+            url: "https://secret.example/f".into(),
+            started: 1,
             received,
             total: Some(10),
             state,
+            paused: false,
         };
         assert!(list.update(d(DownloadState::InProgress, 1)));
         assert!(!list.update(d(DownloadState::InProgress, 1)));
@@ -302,7 +396,34 @@ mod tests {
         assert_eq!(list.items[0].state, DownloadState::Cancelled);
         list.clear_finished();
         assert!(list.items.is_empty());
-        assert!(!format!("{:?}", d(DownloadState::Complete, 1)).contains("/d/f"));
+        let shown = format!("{:?}", d(DownloadState::Complete, 1));
+        assert!(!shown.contains("/d/f") && !shown.contains("secret"));
+        // A failed download can be resumed; removing one leaves running ones.
+        list.update(d(DownloadState::Failed, 3));
+        assert!(list.update(d(DownloadState::InProgress, 4)));
+        assert_eq!(list.items[0].state, DownloadState::InProgress);
+        assert!(!list.remove(1));
+        list.update(d(DownloadState::Complete, 10));
+        assert!(list.remove(1) && list.items.is_empty());
+    }
+
+    #[test]
+    fn partial_files_take_a_free_name() {
+        let dir = std::env::temp_dir().join(format!("rb-fin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wanted = dir.join("a.txt");
+        let part = partial(&wanted);
+        assert_eq!(part.file_name().unwrap(), "a.txt.crdownload");
+        std::fs::write(&part, "new").unwrap();
+        // Something else created a.txt while it downloaded.
+        std::fs::write(&wanted, "old").unwrap();
+        let done = finish(&part, &wanted, |p| !p.exists()).unwrap();
+        assert_eq!(done.file_name().unwrap(), "a (1).txt");
+        assert_eq!(std::fs::read_to_string(&wanted).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&done).unwrap(), "new");
+        assert!(!part.exists());
+        mark_downloaded(&done).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

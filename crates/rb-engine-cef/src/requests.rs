@@ -13,9 +13,9 @@ use crate::downloads::{self, Download, DownloadList, DownloadState};
 use crate::permissions::{self, Decisions, Kind};
 use cef::*;
 use rb_core::TabId;
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{debug, info, warn};
 
@@ -63,14 +63,20 @@ impl Reply {
 #[derive(Default)]
 struct WindowRequests {
     downloads: DownloadList,
-    /// Cancel handles of downloads in progress.
+    /// Handles of downloads in progress or failed (a failed download can
+    /// be resumed): cancel, pause, resume.
     cancels: HashMap<u32, DownloadItemCallback>,
+    /// Downloads whose place the user picked in the save dialog: written
+    /// there directly, by Chromium, with no partial file of Ferro's.
+    chosen: HashSet<u32>,
     prompts: Vec<Pending>,
     decisions: Decisions,
     next_id: u64,
 }
 
 thread_local! {
+    /// Show the save dialog for each download ("Ask where to save").
+    static ASK_WHERE: Cell<bool> = const { Cell::new(false) };
     static REQUESTS: RefCell<HashMap<WindowKey, WindowRequests>> = RefCell::new(HashMap::new());
 }
 
@@ -180,14 +186,92 @@ pub fn download_path(window: WindowKey, id: u32) -> Option<PathBuf> {
     with(window, |w| w.downloads.path_of(id).map(PathBuf::from))
 }
 
+fn callback(window: WindowKey, id: u32) -> Option<DownloadItemCallback> {
+    with(window, |w| w.cancels.get(&id).cloned())
+}
+
 pub fn cancel_download(window: WindowKey, id: u32) {
-    if let Some(callback) = with(window, |w| w.cancels.get(&id).cloned()) {
+    if let Some(callback) = callback(window, id) {
         callback.cancel();
+    }
+}
+
+pub fn pause_download(window: WindowKey, id: u32) {
+    if let Some(callback) = callback(window, id) {
+        callback.pause();
+    }
+}
+
+/// Resume a paused download, or a failed one where Chromium can (the server
+/// must support ranges; otherwise it starts over).
+pub fn resume_download(window: WindowKey, id: u32) -> bool {
+    match callback(window, id) {
+        Some(callback) => {
+            callback.resume();
+            true
+        }
+        None => false,
     }
 }
 
 pub fn clear_downloads(window: WindowKey) {
     with(window, |w| w.downloads.clear_finished());
+}
+
+/// Take a finished download off the window's list (the file stays).
+pub fn remove_download(window: WindowKey, id: u32) -> bool {
+    let removed = with(window, |w| w.downloads.remove(id));
+    // A failed download's partial file goes with it.
+    if removed {
+        if let Some(callback) = with(window, |w| w.cancels.remove(&id)) {
+            callback.cancel();
+        }
+    }
+    removed
+}
+
+/// Downloads still running in the window (paused ones included).
+pub fn running_downloads(window: WindowKey) -> usize {
+    with_open(window, |w| {
+        w.downloads
+            .items
+            .iter()
+            .filter(|d| d.state == DownloadState::InProgress)
+            .count()
+    })
+    .unwrap_or(0)
+}
+
+/// Show the save dialog for each new download, in every window.
+pub fn set_ask_where_to_save(ask: bool) {
+    ASK_WHERE.with(|a| a.set(ask));
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The completed partial file takes its final name, and the file is marked
+/// as downloaded. Returns where it ended up.
+fn finish_file(window: WindowKey, id: u32, written: &Path, wanted: &Path) -> PathBuf {
+    let path = if written == wanted {
+        wanted.to_path_buf()
+    } else {
+        let free = |p: &Path| with(window, |w| w.downloads.is_free(p, id));
+        match downloads::finish(written, wanted, free) {
+            Ok(path) => path,
+            Err(e) => {
+                warn!(error = %e, id, "could not rename the finished download");
+                written.to_path_buf()
+            }
+        }
+    };
+    if let Err(e) = downloads::mark_downloaded(&path) {
+        warn!(error = %e, id, "could not mark the download as from the internet");
+    }
+    path
 }
 
 fn notify(shared: &Shared) {
@@ -230,19 +314,31 @@ wrap_download_handler! {
             }
             let suggested = suggested_name.map(|s| s.to_string()).unwrap_or_default();
             let window = self.shared.window;
-            let path = with(window, |w| w.downloads.reserve(&dir, &suggested));
-            let total = item.total_bytes();
-            with(window, |w| {
+            let id = item.id();
+            let ask = ASK_WHERE.with(Cell::get);
+            let path = with(window, |w| {
+                let path = w.downloads.reserve(&dir, &suggested);
+                if ask {
+                    w.chosen.insert(id);
+                }
                 w.downloads.update(Download {
-                    id: item.id(),
+                    id,
                     path: path.clone(),
+                    url: CefString::from(&item.url()).to_string(),
+                    started: now_secs(),
                     received: 0,
-                    total: (total > 0).then_some(total),
+                    total: (item.total_bytes() > 0).then_some(item.total_bytes()),
                     state: DownloadState::InProgress,
-                })
+                    paused: false,
+                });
+                path
             });
-            debug!(tab = %self.tab, id = item.id(), "download starting");
-            callback.cont(Some(&CefString::from(path.to_string_lossy().as_ref())), 0);
+            debug!(tab = %self.tab, id, ask, "download starting");
+            // Asked: the dialog proposes the free name, and the user's
+            // choice is final. Otherwise the file is written under a partial
+            // name and renamed once complete.
+            let target = if ask { path } else { downloads::partial(&path) };
+            callback.cont(Some(&CefString::from(target.to_string_lossy().as_ref())), i32::from(ask));
             notify(&self.shared);
             1
         }
@@ -266,26 +362,46 @@ wrap_download_handler! {
             };
             let total = item.total_bytes();
             let received = item.received_bytes();
-            let changed = with_open(self.shared.window, |w| {
-                // Updates before `on_before_download` have no path yet.
-                let Some(path) = w.downloads.path_of(id).map(PathBuf::from) else {
-                    return false;
-                };
+            let paused = item.is_paused() != 0;
+            let written = PathBuf::from(CefString::from(&item.full_path()).to_string());
+            let window = self.shared.window;
+            // Updates before `on_before_download` have no path yet, and a
+            // finished download is already final.
+            let known = with_open(window, |w| {
+                let d = w.downloads.items.iter().find(|d| d.id == id)?;
+                let open = matches!(d.state, DownloadState::InProgress | DownloadState::Failed);
+                Some((d.path.clone(), w.chosen.contains(&id), open))
+            })
+            .flatten();
+            let Some((mut path, chosen, open)) = known else { return };
+            if chosen && !written.as_os_str().is_empty() {
+                // Wherever the user saved it.
+                path = written.clone();
+            }
+            if state == DownloadState::Complete && open {
+                path = finish_file(window, id, &written, &path);
+            }
+            let changed = with_open(window, |w| {
                 match (state, callback) {
-                    (DownloadState::InProgress, Some(cb)) => {
+                    (DownloadState::InProgress | DownloadState::Failed, Some(cb)) => {
                         w.cancels.insert(id, cb.clone());
                     }
-                    (DownloadState::InProgress, None) => {}
+                    (DownloadState::InProgress | DownloadState::Failed, None) => {}
                     _ => {
                         w.cancels.remove(&id);
+                        w.chosen.remove(&id);
                     }
                 }
+                w.downloads.set_path(id, path.clone());
                 w.downloads.update(Download {
                     id,
                     path,
+                    url: String::new(),
+                    started: 0,
                     received,
                     total: (total > 0).then_some(total),
                     state,
+                    paused,
                 })
             });
             if changed == Some(true) {

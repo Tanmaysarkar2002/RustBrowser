@@ -80,6 +80,7 @@ pub enum Cmd {
     NewWorkspace,
     NewPrivateWindow,
     ForgetPermissions,
+    Downloads,
 }
 
 struct CommandSpec {
@@ -164,6 +165,12 @@ const COMMANDS: &[CommandSpec] = &[
         hint: "Ctrl ⇧ N",
     },
     CommandSpec {
+        cmd: Cmd::Downloads,
+        key: "downloads",
+        keywords: "download files saved history",
+        hint: "Ctrl J",
+    },
+    CommandSpec {
         cmd: Cmd::ForgetPermissions,
         key: "forget_permissions",
         keywords: "permissions camera microphone location reset site",
@@ -207,6 +214,7 @@ impl CommandSpec {
             Cmd::NewWorkspace => "New workspace",
             Cmd::NewPrivateWindow => "New private window",
             Cmd::ForgetPermissions if tab => "Forget permissions for this site",
+            Cmd::Downloads => "Show downloads",
             _ => return None,
         })
     }
@@ -488,6 +496,7 @@ mod tests {
         assert_eq!(results("inspect", &ctx())[0].id, "cmd:devtools");
         assert_eq!(results("incognito", &ctx())[0].id, "cmd:new_private_window");
         assert_eq!(results("camera", &ctx())[0].id, "cmd:forget_permissions");
+        assert_eq!(results("downloads", &ctx())[0].id, "cmd:downloads");
         assert_eq!(results("pin", &ctx())[0].title, "Pin tab");
         assert_eq!(results("sleep", &ctx())[0].id, "cmd:sleep_others");
         assert!(

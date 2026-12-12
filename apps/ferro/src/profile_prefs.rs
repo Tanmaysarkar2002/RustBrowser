@@ -27,7 +27,13 @@ fn forced() -> [(&'static str, Value); 3] {
 /// `prefs` (the file's JSON, or empty) with the forced preferences set,
 /// everything else kept. `None` if `prefs` is not a JSON object: then the
 /// file is left alone, and Chromium deals with it.
-pub fn apply(prefs: &str) -> Option<String> {
+///
+/// `downloads` is the downloads folder (ADR 0011): Chromium's own
+/// `download.default_directory`, and the folders its save dialogs start in
+/// (`savefile.default_directory`, and `selectfile.last_directory` for "Ask
+/// where to save") unless the user already picked one, which Chromium
+/// remembers there.
+pub fn apply(prefs: &str, downloads: &str) -> Option<String> {
     let mut root: Value = if prefs.trim().is_empty() {
         Value::Object(Map::new())
     } else {
@@ -36,6 +42,17 @@ pub fn apply(prefs: &str) -> Option<String> {
     root.as_object()?;
     for (path, value) in forced() {
         set(&mut root, path, value);
+    }
+    set(&mut root, "download.default_directory", json!(downloads));
+    for path in ["savefile.default_directory", "selectfile.last_directory"] {
+        let pointer = format!("/{}", path.replace('.', "/"));
+        let remembered = root
+            .pointer(&pointer)
+            .and_then(Value::as_str)
+            .is_some_and(|d| !d.is_empty());
+        if !remembered {
+            set(&mut root, path, json!(downloads));
+        }
     }
     serde_json::to_string(&root).ok()
 }
@@ -60,7 +77,7 @@ fn set(root: &mut Value, path: &str, value: Value) {
 
 /// Apply the forced preferences to `<profile>/Default/Preferences`,
 /// replacing the file atomically (readable by the user only).
-pub fn write(profile: &std::path::Path) -> std::io::Result<()> {
+pub fn write(profile: &std::path::Path, downloads: &std::path::Path) -> std::io::Result<()> {
     let dir = profile.join("Default");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join("Preferences");
@@ -69,7 +86,7 @@ pub fn write(profile: &std::path::Path) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e),
     };
-    let Some(updated) = apply(&current) else {
+    let Some(updated) = apply(&current, &downloads.to_string_lossy()) else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "Preferences is not a JSON object",
@@ -98,28 +115,45 @@ mod tests {
 
     #[test]
     fn sets_forced_values_and_keeps_the_rest() {
-        let out =
-            apply(r#"{"spellcheck":{"dictionaries":["en-US"],"dictionary":""},"intl":{"x":1}}"#)
-                .unwrap();
+        let out = apply(
+            r#"{"spellcheck":{"dictionaries":["en-US"],"dictionary":""},"intl":{"x":1}}"#,
+            "/d",
+        )
+        .unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["spellcheck"]["dictionaries"], json!([]));
         assert_eq!(v["spellcheck"]["dictionary"], json!(""), "siblings kept");
         assert_eq!(v["browser"]["enable_spellchecking"], json!(false));
         assert_eq!(v["net"]["network_prediction_options"], json!(2));
         assert_eq!(v["intl"]["x"], json!(1));
+        assert_eq!(v["download"]["default_directory"], json!("/d"));
+        assert_eq!(v["savefile"]["default_directory"], json!("/d"));
+        assert_eq!(v["selectfile"]["last_directory"], json!("/d"));
+    }
+
+    #[test]
+    fn keeps_the_folder_last_saved_to() {
+        let out = apply(
+            r#"{"savefile":{"default_directory":"/home/me/Taxes"}}"#,
+            "/d",
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["savefile"]["default_directory"], json!("/home/me/Taxes"));
+        assert_eq!(v["download"]["default_directory"], json!("/d"));
     }
 
     #[test]
     fn creates_a_file_from_nothing_and_replaces_non_objects_on_the_path() {
-        let v: Value = serde_json::from_str(&apply("").unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&apply("", "/d").unwrap()).unwrap();
         assert_eq!(v["net"]["network_prediction_options"], json!(2));
-        let v: Value = serde_json::from_str(&apply(r#"{"net":5}"#).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&apply(r#"{"net":5}"#, "/d").unwrap()).unwrap();
         assert_eq!(v["net"]["network_prediction_options"], json!(2));
     }
 
     #[test]
     fn leaves_a_broken_file_alone() {
-        assert_eq!(apply("{not json"), None);
-        assert_eq!(apply("[1,2]"), None);
+        assert_eq!(apply("{not json", "/d"), None);
+        assert_eq!(apply("[1,2]", "/d"), None);
     }
 }
