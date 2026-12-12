@@ -3,15 +3,15 @@
 //! Everything here is plain data: no I/O, no engine types. That keeps policy
 //! crates deterministic and testable with simulated time.
 
-use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Add;
+
+pub mod url;
 
 macro_rules! id_type {
     ($(#[$doc:meta])* $name:ident, $prefix:literal) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-        #[serde(transparent)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name(pub u64);
 
         impl fmt::Display for $name {
@@ -62,10 +62,7 @@ impl IdGen {
 ///
 /// Policy code takes `Millis` instead of reading a clock so it can be tested
 /// and replayed deterministically.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Millis(pub u64);
 
 impl Millis {
@@ -106,7 +103,7 @@ impl fmt::Display for Millis {
 }
 
 /// Lifecycle state of a tab. See `docs/adr/0004-freeze-before-discard.md`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TabState {
     /// Restored from a session but never loaded in this run. Costs no renderer memory.
     Unloaded,
@@ -128,9 +125,7 @@ impl TabState {
 }
 
 /// System memory pressure, from OS signals or our own budget.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Pressure {
     #[default]
     Normal,

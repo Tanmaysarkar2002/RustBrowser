@@ -47,6 +47,7 @@ cargo test                                   # core crates
 cargo run -p rb-sim --release                # policy simulator (synthetic memory model)
 ./scripts/fetch-filter-lists.sh              # EasyList + EasyPrivacy into ./filter-lists
 RB_FILTER_LISTS=filter-lists/easylist.txt:filter-lists/easyprivacy.txt cargo bench -p rb-privacy
+cargo bench -p rb-tabs -p rb-lifecycle -p rb-session -p rb-metrics   # hot paths (docs/benchmarks/code-quality-pass.md)
 ```
 
 Type-check the CEF crates without downloading CEF:

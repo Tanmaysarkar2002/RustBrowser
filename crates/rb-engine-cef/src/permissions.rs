@@ -204,19 +204,9 @@ impl Decisions {
     pub fn forget_host(&mut self, host: &str) -> usize {
         let before = self.map.len();
         self.map
-            .retain(|(origin, _), _| origin_host(origin) != host);
+            .retain(|(origin, _), _| rb_core::url::host(origin) != host);
         before - self.map.len()
     }
-}
-
-/// "https://a.example:8443/" → "a.example".
-pub fn origin_host(origin: &str) -> &str {
-    let rest = origin.split_once("://").map_or(origin, |(_, r)| r);
-    let rest = rest.split('/').next().unwrap_or(rest);
-    if rest.starts_with('[') {
-        return rest.split(']').next().map_or(rest, |h| &h[1..]);
-    }
-    rest.split(':').next().unwrap_or(rest)
 }
 
 #[cfg(test)]
@@ -291,12 +281,5 @@ mod tests {
         assert_eq!(d.lookup("https://other.example", &[Kind::Camera]), None);
         assert_eq!(d.forget_host("meet.example"), 2);
         assert_eq!(d.lookup(site, &[Kind::Camera]), None);
-    }
-
-    #[test]
-    fn hosts_of_origins() {
-        assert_eq!(origin_host("https://a.example:8443/"), "a.example");
-        assert_eq!(origin_host("http://[::1]:80"), "::1");
-        assert_eq!(origin_host("https://b.example"), "b.example");
     }
 }

@@ -14,14 +14,13 @@
 //! [`Policy::default`] are starting guesses, to be tuned with spike S2's data.
 
 use rb_core::{Millis, Pressure, TabId, TabState};
-use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
 // State machine
 // ---------------------------------------------------------------------------
 
 /// Something that happened to a tab.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The user switched to the tab (it becomes visible and focused).
     Activate,
@@ -80,7 +79,7 @@ pub fn next_state(from: TabState, event: Event) -> Result<TabState, InvalidTrans
 /// signals come from our renderer-side helper. Renderer-reported signals are
 /// untrusted, but they can only make the planner *more* conservative, so a
 /// lying renderer can at worst keep itself awake.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Signals {
     /// Playing audio.
     pub audible: bool,
@@ -115,7 +114,7 @@ impl Signals {
 }
 
 /// What the planner needs to know about one tab.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TabInfo {
     pub id: TabId,
     pub state: TabState,
@@ -134,7 +133,7 @@ pub struct TabInfo {
 }
 
 /// What the planner needs to know about the system.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SystemInfo {
     pub now: Millis,
     pub pressure: Pressure,
@@ -146,7 +145,7 @@ pub struct SystemInfo {
 }
 
 /// Tunable policy. Defaults are starting guesses for spike S2 to refine.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Policy {
     /// A hidden tab is frozen after this long without activation.
     pub freeze_after: Millis,
@@ -187,7 +186,7 @@ impl Default for Policy {
 // Planner output
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reason {
     /// Idle long enough under normal conditions.
     Idle,
@@ -197,7 +196,7 @@ pub enum Reason {
     OverBudget,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     Freeze { tab: TabId, reason: Reason },
     Discard { tab: TabId, reason: Reason },
@@ -233,6 +232,7 @@ pub fn plan(policy: &Policy, system: &SystemInfo, tabs: &[TabInfo]) -> Vec<Actio
         Reason::Idle
     };
 
+    let bytes = |t: &TabInfo| t.memory_bytes.unwrap_or(policy.assumed_tab_bytes);
     let scale = timeout_scale(policy, system);
     let freeze_after = policy.freeze_after.scaled(scale);
     let discard_after = policy.discard_after.scaled(scale);
@@ -270,11 +270,7 @@ pub fn plan(policy: &Policy, system: &SystemInfo, tabs: &[TabInfo]) -> Vec<Actio
             Reason::Pressure
         };
 
-        let mut freed: u64 = discards
-            .iter()
-            .filter_map(|(id, _)| tabs.iter().find(|t| t.id == *id))
-            .map(|t| t.memory_bytes.unwrap_or(policy.assumed_tab_bytes))
-            .sum();
+        let mut freed: u64 = idle_frozen.iter().map(|t| bytes(t)).sum();
 
         let mut candidates: Vec<&TabInfo> = tabs
             .iter()
@@ -292,7 +288,7 @@ pub fn plan(policy: &Policy, system: &SystemInfo, tabs: &[TabInfo]) -> Vec<Actio
             if freed >= need {
                 break;
             }
-            freed += t.memory_bytes.unwrap_or(policy.assumed_tab_bytes);
+            freed += bytes(t);
             discards.push((t.id, reason));
         }
     }

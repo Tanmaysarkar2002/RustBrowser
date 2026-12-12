@@ -262,11 +262,6 @@ fn workspace_item(id: u64, name: &str) -> Item {
     }
 }
 
-/// Text is an address rather than words to search for.
-fn as_address(query: &str) -> Option<String> {
-    ui::address(query)
-}
-
 /// The entries for `query`, best first.
 pub fn results(query: &str, ctx: &Context) -> Vec<Item> {
     let q = query.trim();
@@ -287,6 +282,7 @@ pub fn results(query: &str, ctx: &Context) -> Vec<Item> {
         return items;
     }
 
+    let lower = q.to_lowercase();
     let mut scored: Vec<(i32, u8, Item)> = Vec::new();
     for t in &ctx.tabs {
         let by_title = fuzzy(q, &t.title);
@@ -306,7 +302,6 @@ pub fn results(query: &str, ctx: &Context) -> Vec<Item> {
         let by_title = fuzzy(q, title);
         // Keywords match by prefix only: fuzzy matching on short words
         // finds too much ("for" in "favourite").
-        let lower = q.to_lowercase();
         let by_keyword = c
             .keywords
             .split(' ')
@@ -318,7 +313,7 @@ pub fn results(query: &str, ctx: &Context) -> Vec<Item> {
     }
     for (id, name) in &ctx.other_workspaces {
         let by_name = fuzzy(q, name);
-        let by_word = "workspace".starts_with(&q.to_lowercase()).then_some(15);
+        let by_word = "workspace".starts_with(&lower).then_some(15);
         if let Some(score) = by_name.max(by_word).filter(|s| *s > 0) {
             scored.push((score, 2, workspace_item(*id, name)));
         }
@@ -326,7 +321,7 @@ pub fn results(query: &str, ctx: &Context) -> Vec<Item> {
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
 
     let mut items = Vec::with_capacity(MAX_ITEMS + 2);
-    let address = as_address(q);
+    let address = ui::address(q);
     if let Some(url) = &address {
         items.push(Item {
             id: "open".into(),
@@ -376,7 +371,7 @@ pub fn resolve(id: &str, query: &str, ctx: &Context) -> Option<Action> {
         return Some(Action::Command(spec.cmd));
     }
     match id {
-        "open" => as_address(query).map(Action::Open),
+        "open" => ui::address(query).map(Action::Open),
         "search" => {
             let q = query.trim();
             (!q.is_empty()).then(|| Action::Open(ui::search_url(q)))

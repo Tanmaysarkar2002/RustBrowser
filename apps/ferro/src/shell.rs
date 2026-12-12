@@ -1,7 +1,7 @@
 //! The CEF-backed shell (Linux). See `main.rs` for usage.
 
 use crate::corners::{self, Corner};
-use crate::downloads::{self, DownloadStore};
+use crate::downloads::DownloadStore;
 use crate::palette::{self, Action, Cmd};
 use crate::scenario::Scenario;
 use crate::ui::{self, UiCommand, UiGroup, UiMemory, UiState, UiTab, UiWorkspace};
@@ -157,30 +157,94 @@ struct Shell {
     corners: Vec<OverlayController>,
 }
 
-/// The command bar: a UI view in a window overlay, hidden until Ctrl+K.
-struct Palette {
+/// A UI page in a window overlay over the tab content, hidden until
+/// opened: the command bar and the downloads page.
+struct OverlayPage {
     /// Arrives after the sidebar loads (see `Shell::ui`).
     view: Option<BrowserView>,
     /// The overlay's content; the view goes in here.
     slot: Panel,
     overlay: OverlayController,
     open: bool,
+}
+
+impl OverlayPage {
+    fn create(window: &Window) -> Option<Self> {
+        let slot = panel_create(None)?;
+        slot.set_to_fill_layout();
+        let mut v = View::from(&slot);
+        let overlay = window.add_overlay_view(Some(&mut v), DockingMode::CUSTOM, 1)?;
+        overlay.set_visible(0);
+        Some(Self {
+            view: None,
+            slot,
+            overlay,
+            open: false,
+        })
+    }
+
+    /// Put the page's view in. False if it already has one.
+    fn attach(&mut self, view: BrowserView) -> bool {
+        if self.view.is_some() {
+            return false;
+        }
+        self.slot.add_child_view(Some(&mut View::from(&view)));
+        self.slot.layout();
+        self.view = Some(view);
+        true
+    }
+
+    /// Show it at `bounds`, with the keyboard.
+    fn show(&mut self, bounds: &Rect) {
+        self.overlay.set_bounds(Some(bounds));
+        self.open = true;
+        self.overlay.set_visible(1);
+        if let Some(view) = &self.view {
+            View::from(view).request_focus();
+        }
+    }
+
+    /// Hide it. False if it was not open.
+    fn hide(&mut self) -> bool {
+        if !self.open {
+            return false;
+        }
+        self.open = false;
+        self.overlay.set_visible(0);
+        true
+    }
+
+    fn run(&self, code: &str) {
+        run_js(self.view.as_ref(), code);
+    }
+}
+
+/// Run script in a UI view's page.
+fn run_js(view: Option<&BrowserView>, code: &str) {
+    if let Some(frame) = view.and_then(|v| v.browser()).and_then(|b| b.main_frame()) {
+        frame.execute_java_script(Some(&CefString::from(code)), None, 0);
+    }
+}
+
+/// The command bar (Ctrl+K).
+struct Palette {
+    page: OverlayPage,
     /// Content height reported by the page.
     height: i32,
     /// Screenshot requested for the backdrop, not yet arrived.
     backdrop: Option<i32>,
 }
 
-/// The downloads page's view, in a window overlay.
+/// The downloads page (Ctrl+J, the toolbar button, the command bar).
 struct DownloadsPage {
-    /// Arrives after the sidebar loads (see `Shell::ui`).
-    view: Option<BrowserView>,
-    slot: Panel,
-    overlay: OverlayController,
-    open: bool,
-    /// Last state sent to the page.
-    sent: String,
+    page: OverlayPage,
+    /// The history revision and "ask where to save" setting the page shows;
+    /// `None` sends the next state whatever it is.
+    shown: Option<(u64, bool)>,
 }
+
+/// What a user command can fail with. Logged, not shown.
+type CmdResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Where the session is saved, and what was saved last.
 struct SessionFile {
@@ -631,14 +695,17 @@ impl Shell {
     }
 
     fn run_in_palette(&self, code: &str) {
-        if let Some(frame) = self
-            .palette
-            .as_ref()
-            .and_then(|p| p.view.as_ref())
-            .and_then(|v| v.browser())
-            .and_then(|b| b.main_frame())
-        {
-            frame.execute_java_script(Some(&CefString::from(code)), None, 0);
+        if let Some(p) = &self.palette {
+            p.page.run(code);
+        }
+    }
+
+    /// The page moved or changed size: move what sits on it.
+    fn place_overlays(&self) {
+        self.place_corners();
+        self.place_palette();
+        if let Some(p) = &self.downloads_page {
+            p.page.overlay.set_bounds(Some(&self.page_rect()));
         }
     }
 
@@ -687,7 +754,9 @@ impl Shell {
 
     fn place_palette(&self) {
         let Some(p) = &self.palette else { return };
-        p.overlay.set_bounds(Some(&self.palette_rect(p.height)));
+        p.page
+            .overlay
+            .set_bounds(Some(&self.palette_rect(p.height)));
     }
 
     /// Paint the page behind the command bar's rounded corners. A windowed
@@ -721,34 +790,26 @@ impl Shell {
     }
 
     fn toggle_palette(&mut self) {
-        match &self.palette {
-            Some(p) if p.open => self.close_palette(true),
-            Some(_) => self.open_palette(),
+        match self.palette.as_ref().map(|p| p.page.open) {
+            Some(true) => self.close_palette(true),
+            Some(false) => self.open_palette(),
             None => {}
         }
     }
 
     fn open_palette(&mut self) {
-        self.place_palette();
-        let Some(p) = self.palette.as_mut() else {
+        let Some(height) = self.palette.as_ref().map(|p| p.height) else {
             return;
         };
-        p.open = true;
-        p.overlay.set_visible(1);
-        if let Some(view) = &p.view {
-            View::from(view).request_focus();
+        let bounds = self.palette_rect(height);
+        if let Some(p) = self.palette.as_mut() {
+            p.page.show(&bounds);
         }
         if self.private {
             self.run_in_palette("document.body.classList.add('private')");
         }
         self.run_in_palette("rb.open()");
-        let page = self.active().filter(|id| {
-            self.browser
-                .tabs()
-                .tab(*id)
-                .is_ok_and(|t| t.state.is_loaded())
-        });
-        if let Some(tab) = page {
+        if let Some(tab) = self.loaded_active() {
             match self.browser.engine_mut().capture_screenshot(tab) {
                 Ok(id) => {
                     if let Some(p) = self.palette.as_mut() {
@@ -764,11 +825,9 @@ impl Shell {
         let Some(p) = self.palette.as_mut() else {
             return;
         };
-        if !p.open {
+        if !p.page.hide() {
             return;
         }
-        p.open = false;
-        p.overlay.set_visible(0);
         if let Some(id) = p.backdrop.take() {
             self.browser.engine_mut().forget_reply(id);
         }
@@ -777,20 +836,23 @@ impl Shell {
         }
     }
 
+    /// The active tab, if its page is loaded.
+    fn loaded_active(&self) -> Option<rb_core::TabId> {
+        self.active().filter(|id| {
+            self.browser
+                .tabs()
+                .tab(*id)
+                .is_ok_and(|t| t.state.is_loaded())
+        })
+    }
+
     /// Give keyboard focus back to the page.
     fn focus_active(&mut self) {
-        if let Some(id) = self.active() {
-            if self
+        if let Some(tab) = self.loaded_active() {
+            let _ = self
                 .browser
-                .tabs()
-                .tab(id)
-                .is_ok_and(|t| t.state.is_loaded())
-            {
-                let _ = self.browser.engine_mut().execute(Command::SetVisible {
-                    tab: id,
-                    visible: true,
-                });
-            }
+                .engine_mut()
+                .execute(Command::SetVisible { tab, visible: true });
         }
     }
 
@@ -804,95 +866,86 @@ impl Shell {
         self.run_in_palette(&code);
     }
 
-    fn palette_run(&mut self, id: &str, q: &str) -> Result<(), String> {
+    fn palette_run(&mut self, id: &str, q: &str) -> CmdResult {
         let Some(action) = palette::resolve(id, q, &self.palette_context()) else {
-            return Err(format!("stale command bar entry {id}"));
+            return Err(format!("stale command bar entry {id}").into());
         };
         self.close_palette(false);
-        let now = self.now();
-        let active = self.active();
-        let result = match action {
-            Action::Activate(id) => self
-                .browser
-                .activate(rb_core::TabId(id), now)
-                .map_err(|e| e.to_string()),
-            Action::Workspace(id) => self.switch_workspace(WorkspaceId(id)),
-            Action::Open(url) => self
-                .browser
-                .open(self.workspace, &url, now)
-                .and_then(|id| self.browser.activate(id, now))
-                .map_err(|e| e.to_string()),
-            Action::Command(cmd) => {
-                let shortcut = match cmd {
-                    Cmd::NewTab => Some(Shortcut::NewTab),
-                    Cmd::CloseTab => Some(Shortcut::CloseTab),
-                    Cmd::Reload => Some(Shortcut::Reload),
-                    Cmd::SleepOthers => Some(Shortcut::SleepOthers),
-                    Cmd::DevTools => Some(Shortcut::DevTools),
-                    Cmd::NewPrivateWindow => Some(Shortcut::NewPrivateWindow),
-                    Cmd::Downloads => Some(Shortcut::Downloads),
-                    _ => None,
-                };
-                match (shortcut, cmd, active) {
-                    (Some(s), _, _) => {
-                        self.handle(s);
-                        Ok(())
-                    }
-                    (None, Cmd::Back, Some(tab)) => self.history(tab, true),
-                    (None, Cmd::Forward, Some(tab)) => self.history(tab, false),
-                    (None, Cmd::TogglePin, Some(tab)) => {
-                        let pinned = self.browser.tabs().tab(tab).is_ok_and(|t| t.pinned);
-                        self.browser
-                            .tabs_mut()
-                            .set_pinned(tab, !pinned)
-                            .map_err(|e| e.to_string())
-                    }
-                    (None, Cmd::NewWorkspace, _) => self.new_workspace(),
-                    (None, Cmd::ForgetPermissions, Some(tab)) => {
-                        if let Ok(t) = self.browser.tabs().tab(tab) {
-                            let host = rb_engine_cef::permissions::origin_host(&t.url).to_owned();
-                            let n = self.browser.engine().forget_permissions(&host);
-                            info!(decisions = n, "forgot site permissions");
-                        }
-                        Ok(())
-                    }
-                    (None, Cmd::NewGroup, Some(tab)) => self.new_group(tab),
-                    (None, Cmd::ToggleKeepAwake, Some(tab)) => {
-                        let on = self
-                            .browser
-                            .tabs()
-                            .tab(tab)
-                            .is_ok_and(|t| t.signals.keep_awake);
-                        self.browser
-                            .set_keep_awake(tab, !on, now)
-                            .map_err(|e| e.to_string())
-                    }
-                    _ => Ok(()),
-                }
-            }
-        };
+        let result = self.palette_action(action);
         self.focus_active();
         result
+    }
+
+    fn palette_action(&mut self, action: Action) -> CmdResult {
+        let now = self.now();
+        let cmd = match action {
+            Action::Activate(id) => return Ok(self.browser.activate(rb_core::TabId(id), now)?),
+            Action::Workspace(id) => return self.switch_workspace(WorkspaceId(id)),
+            Action::Open(url) => return self.open_tab(self.workspace, &url),
+            Action::Command(cmd) => cmd,
+        };
+        let shortcut = match cmd {
+            Cmd::NewTab => Shortcut::NewTab,
+            Cmd::CloseTab => Shortcut::CloseTab,
+            Cmd::Reload => Shortcut::Reload,
+            Cmd::SleepOthers => Shortcut::SleepOthers,
+            Cmd::DevTools => Shortcut::DevTools,
+            Cmd::NewPrivateWindow => Shortcut::NewPrivateWindow,
+            Cmd::Downloads => Shortcut::Downloads,
+            Cmd::Back => Shortcut::Back,
+            Cmd::Forward => Shortcut::Forward,
+            Cmd::NewWorkspace => return self.new_workspace(),
+            Cmd::TogglePin | Cmd::ToggleKeepAwake | Cmd::NewGroup | Cmd::ForgetPermissions => {
+                return match self.active() {
+                    Some(tab) => self.tab_command(cmd, tab, now),
+                    None => Ok(()),
+                };
+            }
+        };
+        self.shortcut(shortcut)
+    }
+
+    /// A command bar command on the active tab.
+    fn tab_command(&mut self, cmd: Cmd, tab: rb_core::TabId, now: Millis) -> CmdResult {
+        let t = self.browser.tabs().tab(tab)?;
+        match cmd {
+            Cmd::TogglePin => {
+                let pin = !t.pinned;
+                self.browser.tabs_mut().set_pinned(tab, pin)?;
+            }
+            Cmd::ToggleKeepAwake => {
+                let on = !t.signals.keep_awake;
+                self.browser.set_keep_awake(tab, on, now)?;
+            }
+            Cmd::NewGroup => self.new_group(tab)?,
+            Cmd::ForgetPermissions => {
+                let host = rb_core::url::host(&t.url).to_owned();
+                let n = self.browser.engine().forget_permissions(&host);
+                info!(decisions = n, "forgot site permissions");
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn active(&self) -> Option<rb_core::TabId> {
         self.browser.tabs().workspace(self.workspace).ok()?.active
     }
 
-    /// Bring the window title and the sidebar up to date.
+    /// Bring the window title, the sidebar and the downloads page up to date.
     fn refresh(&mut self) {
         self.update_title();
-        self.sync_downloads();
-        self.push_ui();
+        let live = self.browser.engine().downloads();
+        self.sync_downloads(&live);
+        self.push_ui(&live);
         self.push_downloads_page();
     }
 
     /// Fold the engine's downloads into the history, and save it when one
     /// finishes.
-    fn sync_downloads(&mut self) {
-        let live = self.browser.engine().downloads();
-        let page_open = self.downloads_page.as_ref().is_some_and(|p| p.open);
-        self.downloads.sync(&live, page_open);
+    fn sync_downloads(&mut self, live: &[rb_engine_cef::Download]) {
+        let page_open = self.downloads_page.as_ref().is_some_and(|p| p.page.open);
+        self.downloads.sync(live, page_open);
         self.downloads.save_if_dirty();
         if self.close_warning.get().is_some() {
             let running = self.browser.engine().running_downloads();
@@ -900,48 +953,32 @@ impl Shell {
         }
     }
 
-    fn run_in_downloads(&self, code: &str) {
-        if let Some(frame) = self
-            .downloads_page
-            .as_ref()
-            .and_then(|p| p.view.as_ref())
-            .and_then(|v| v.browser())
-            .and_then(|b| b.main_frame())
-        {
-            frame.execute_java_script(Some(&CefString::from(code)), None, 0);
-        }
-    }
-
+    /// Send the history to the downloads page if it is open and changed.
+    /// Building it looks up every finished file, so not on every tick.
     fn push_downloads_page(&mut self) {
-        if !self.downloads_page.as_ref().is_some_and(|p| p.open) {
+        let Some(p) = &self.downloads_page else {
+            return;
+        };
+        let version = (self.downloads.revision(), ask_where_to_save());
+        if !p.page.open || p.shown == Some(version) {
             return;
         }
-        self.place_downloads_page();
-        let page = ui::UiDownloadsPage {
+        let state = ui::UiDownloadsPage {
             private: self.private,
             items: self.downloads.page(),
             saved: self.downloads.saved(),
-            ask_where: ask_where_to_save(),
+            ask_where: version.1,
         };
-        let json = serde_json::to_string(&page).unwrap_or_default();
-        if self.downloads_page.as_ref().is_some_and(|p| p.sent == json) {
-            return;
-        }
+        let json = serde_json::to_string(&state).unwrap_or_default();
         // JSON is a valid JS expression; names are rendered as text.
-        self.run_in_downloads(&format!("window.rb && rb.render({json});"));
+        p.page.run(&format!("window.rb && rb.render({json});"));
         if let Some(p) = self.downloads_page.as_mut() {
-            p.sent = json;
-        }
-    }
-
-    fn place_downloads_page(&self) {
-        if let Some(p) = &self.downloads_page {
-            p.overlay.set_bounds(Some(&self.page_rect()));
+            p.shown = Some(version);
         }
     }
 
     fn toggle_downloads_page(&mut self) {
-        match self.downloads_page.as_ref().map(|p| p.open) {
+        match self.downloads_page.as_ref().map(|p| p.page.open) {
             Some(true) => self.close_downloads_page(),
             Some(false) => self.open_downloads_page(),
             None => {}
@@ -950,35 +987,28 @@ impl Shell {
 
     fn open_downloads_page(&mut self) {
         self.close_palette(false);
-        self.place_downloads_page();
+        let bounds = self.page_rect();
         let Some(p) = self.downloads_page.as_mut() else {
             return;
         };
-        p.open = true;
-        p.sent.clear();
-        p.overlay.set_visible(1);
-        if let Some(view) = &p.view {
-            View::from(view).request_focus();
-        }
+        p.page.show(&bounds);
+        // Files may have been deleted since it was last open.
+        p.shown = None;
         self.downloads.unseen = false;
         self.push_downloads_page();
-        self.run_in_downloads("rb.open()");
+        if let Some(p) = &self.downloads_page {
+            p.page.run("rb.open()");
+        }
     }
 
     fn close_downloads_page(&mut self) {
-        let Some(p) = self.downloads_page.as_mut() else {
-            return;
-        };
-        if !p.open {
-            return;
+        if self.downloads_page.as_mut().is_some_and(|p| p.page.hide()) {
+            self.focus_active();
         }
-        p.open = false;
-        p.overlay.set_visible(0);
-        self.focus_active();
     }
 
     /// Act on history entry `id`, from the sidebar or the downloads page.
-    fn download_action(&mut self, id: u64, action: ui::DownloadAction) -> Result<(), String> {
+    fn download_action(&mut self, id: u64, action: ui::DownloadAction) -> CmdResult {
         use ui::DownloadAction as A;
         let cef = self.downloads.cef_id(id);
         let record = self
@@ -1003,48 +1033,41 @@ impl Shell {
                 };
                 show_in_folder(&path);
             }
-            (A::Remove, _) => {
-                if let Some(c) = self.downloads.remove(id) {
-                    self.browser.engine().remove_download(c);
-                }
-                self.downloads.save_if_dirty();
-            }
+            (A::Remove, _) => self.forget_download(id),
             (A::Retry, _) => {
                 // This run's failed download: Chromium resumes it.
                 let failed = record.state == rb_session::downloads::RecordState::Failed;
                 if failed && cef.is_some_and(|c| engine.resume_download(c)) {
                     return Ok(());
                 }
-                if !downloads::can_fetch_again(&record.url) {
+                if !rb_core::url::is_web(&record.url) {
                     return Err("this download cannot be fetched again".into());
                 }
                 // Through a loaded tab of this window, so it uses this
                 // window's profile.
-                let tab = self.active().filter(|id| {
-                    self.browser
-                        .tabs()
-                        .tab(*id)
-                        .is_ok_and(|t| t.state.is_loaded())
-                });
-                let tab = tab.ok_or("open a page in this window to download again")?;
-                self.browser
-                    .engine()
-                    .start_download(tab, &record.url)
-                    .map_err(|e| e.to_string())?;
+                let tab = self
+                    .loaded_active()
+                    .ok_or("open a page in this window to download again")?;
+                self.browser.engine().start_download(tab, &record.url)?;
                 if record.state != rb_session::downloads::RecordState::Done {
                     // The new download replaces the one that did not finish.
-                    if let Some(c) = self.downloads.remove(id) {
-                        self.browser.engine().remove_download(c);
-                    }
-                    self.downloads.save_if_dirty();
+                    self.forget_download(id);
                 }
             }
-            _ => return Err(format!("download {id} is not running")),
+            _ => return Err(format!("download {id} is not running").into()),
         }
         Ok(())
     }
 
-    fn ui_state(&self) -> UiState {
+    /// Take a download off the history (and the engine's list).
+    fn forget_download(&mut self, id: u64) {
+        if let Some(c) = self.downloads.remove(id) {
+            self.browser.engine().remove_download(c);
+        }
+        self.downloads.save_if_dirty();
+    }
+
+    fn ui_state(&self, live: &[rb_engine_cef::Download]) -> UiState {
         let tabs = self.browser.tabs();
         let active = self.active();
         let active_tab = active.and_then(|id| tabs.tab(id).ok());
@@ -1117,9 +1140,9 @@ impl Shell {
             groups,
             workspace: self.workspace.0,
             workspaces,
-            downloads: self.downloads.panel(&self.browser.engine().downloads()),
+            downloads: self.downloads.panel(live),
             downloads_button: self.downloads.button(),
-            downloads_open: self.downloads_page.as_ref().is_some_and(|p| p.open),
+            downloads_open: self.downloads_page.as_ref().is_some_and(|p| p.page.open),
             close_warning: self.close_warning.get(),
             prompt: active
                 .and_then(|id| self.browser.engine().prompt_for(id))
@@ -1132,11 +1155,11 @@ impl Shell {
         }
     }
 
-    fn push_ui(&mut self) {
+    fn push_ui(&mut self, live: &[rb_engine_cef::Download]) {
         if !self.ui_ready {
             return;
         }
-        let json = match serde_json::to_string(&self.ui_state()) {
+        let json = match serde_json::to_string(&self.ui_state(live)) {
             Ok(json) => json,
             Err(e) => return error!(error = %e, "could not serialize UI state"),
         };
@@ -1184,41 +1207,31 @@ impl Shell {
 
     /// A UI child view arrived: put it in its place.
     fn attach_ui_child(&mut self, name: &str, view: BrowserView) {
-        let mut v = View::from(&view);
-        match name {
+        let attached = match name {
             "ferro-toolbar" if self.toolbar.is_none() => {
-                self.toolbar_slot.add_child_view(Some(&mut v));
+                self.toolbar_slot
+                    .add_child_view(Some(&mut View::from(&view)));
                 self.toolbar_slot.layout();
                 self.toolbar = Some(view);
+                true
             }
-            "ferro-downloads" => match self.downloads_page.as_mut() {
-                Some(p) if p.view.is_none() => {
-                    p.slot.add_child_view(Some(&mut v));
-                    p.slot.layout();
-                    p.view = Some(view);
-                    p.sent.clear();
-                }
-                _ => warn!(name, "unexpected UI view"),
-            },
-            "ferro-palette" => match self.palette.as_mut() {
-                Some(p) if p.view.is_none() => {
-                    p.slot.add_child_view(Some(&mut v));
-                    p.slot.layout();
-                    p.view = Some(view);
-                }
-                _ => warn!(name, "unexpected UI view"),
-            },
-            _ => warn!(name, "unexpected UI view"),
+            "ferro-downloads" => self.downloads_page.as_mut().is_some_and(|p| {
+                p.shown = None;
+                p.page.attach(view)
+            }),
+            "ferro-palette" => self.palette.as_mut().is_some_and(|p| p.page.attach(view)),
+            _ => false,
+        };
+        if !attached {
+            warn!(name, "unexpected UI view");
         }
         self.ui_sent.clear();
-        self.push_ui();
+        self.refresh();
     }
 
     fn run_in_ui(&self, code: &str) {
         for view in std::iter::once(&self.ui).chain(self.toolbar.as_ref()) {
-            if let Some(frame) = view.browser().and_then(|b| b.main_frame()) {
-                frame.execute_java_script(Some(&CefString::from(code)), None, 0);
-            }
+            run_js(Some(view), code);
         }
     }
 
@@ -1228,9 +1241,33 @@ impl Shell {
             Err(e) => return warn!(error = %e, "ignoring malformed UI message"),
         };
         debug!(?command, "ui");
+        match command {
+            // Nothing in the browser changes with these.
+            UiCommand::PaletteQuery { q } => return self.palette_query(&q),
+            UiCommand::PaletteSize { height } => {
+                if let Some(p) = self.palette.as_mut() {
+                    p.height = height;
+                }
+                return self.place_palette();
+            }
+            UiCommand::FocusSidebar => {
+                View::from(&self.ui).request_focus();
+                return;
+            }
+            command => {
+                if let Err(e) = self.ui_command(command) {
+                    warn!(error = %e, "UI command failed");
+                }
+            }
+        }
+        self.browser.pump_events(self.now());
+        self.refresh();
+    }
+
+    fn ui_command(&mut self, command: UiCommand) -> CmdResult {
         let now = self.now();
-        let tab = |id: u64| rb_core::TabId(id);
-        let result: Result<(), String> = match command {
+        let tab = rb_core::TabId;
+        match command {
             UiCommand::Ready => {
                 self.ui_ready = true;
                 self.ui_sent.clear();
@@ -1240,75 +1277,41 @@ impl Shell {
                     self.ui_children_asked = true;
                     self.open_ui_children();
                 }
-                Ok(())
             }
-            UiCommand::Activate { tab: id } => self
-                .browser
-                .activate(tab(id), now)
-                .map_err(|e| e.to_string()),
-            UiCommand::Close { tab: id } => self
-                .browser
-                .close(tab(id), now)
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
-            UiCommand::NewTab => {
-                self.handle(Shortcut::NewTab);
-                Ok(())
+            UiCommand::Activate { tab: id } => self.browser.activate(tab(id), now)?,
+            UiCommand::Close { tab: id } => {
+                self.browser.close(tab(id), now)?;
             }
+            UiCommand::NewTab => self.shortcut(Shortcut::NewTab)?,
             UiCommand::Navigate { input } => match (ui::to_url(&input), self.active()) {
                 (Some(url), Some(id)) => self
                     .browser
                     .engine_mut()
-                    .execute(Command::Navigate { tab: id, url })
-                    .map_err(|e| e.to_string()),
-                (Some(url), None) => self
-                    .browser
-                    .open(self.workspace, &url, now)
-                    .and_then(|id| self.browser.activate(id, now))
-                    .map_err(|e| e.to_string()),
-                (None, _) => Ok(()),
+                    .execute(Command::Navigate { tab: id, url })?,
+                (Some(url), None) => self.open_tab(self.workspace, &url)?,
+                (None, _) => {}
             },
-            UiCommand::Back | UiCommand::Forward => match self.active() {
-                Some(id) => self.history(id, command == UiCommand::Back),
-                None => Ok(()),
-            },
-            UiCommand::Reload => {
-                self.handle(Shortcut::Reload);
-                Ok(())
-            }
-            UiCommand::SleepOthers => {
-                self.handle(Shortcut::SleepOthers);
-                Ok(())
-            }
+            UiCommand::Back => self.shortcut(Shortcut::Back)?,
+            UiCommand::Forward => self.shortcut(Shortcut::Forward)?,
+            UiCommand::Reload => self.shortcut(Shortcut::Reload)?,
+            UiCommand::SleepOthers => self.shortcut(Shortcut::SleepOthers)?,
+            UiCommand::DevTools => self.shortcut(Shortcut::DevTools)?,
+            UiCommand::Downloads => self.shortcut(Shortcut::Downloads)?,
+            UiCommand::Palette => self.shortcut(Shortcut::CommandBar)?,
             UiCommand::Permission { id, allow } => {
                 self.browser.engine().answer_prompt(id, allow);
                 self.focus_active();
-                Ok(())
             }
-            UiCommand::Download { id, action } => self.download_action(id, action),
-            UiCommand::ClearDownloads => {
-                self.browser.engine().clear_downloads();
-                Ok(())
-            }
+            UiCommand::Download { id, action } => self.download_action(id, action)?,
+            UiCommand::ClearDownloads => self.browser.engine().clear_downloads(),
             UiCommand::ClearHistory => {
                 for cef in self.downloads.clear() {
                     self.browser.engine().remove_download(cef);
                 }
                 self.downloads.save_if_dirty();
-                Ok(())
             }
-            UiCommand::Downloads => {
-                self.toggle_downloads_page();
-                Ok(())
-            }
-            UiCommand::DownloadsClose => {
-                self.close_downloads_page();
-                Ok(())
-            }
-            UiCommand::AskWhereToSave { on } => {
-                set_ask_where_to_save(on);
-                Ok(())
-            }
+            UiCommand::DownloadsClose => self.close_downloads_page(),
+            UiCommand::AskWhereToSave { on } => set_ask_where_to_save(on),
             UiCommand::CloseWarning { close } => {
                 self.close_warning.set(None);
                 if close {
@@ -1318,166 +1321,113 @@ impl Shell {
                 } else {
                     self.focus_active();
                 }
-                Ok(())
             }
-            UiCommand::DevTools => {
-                self.handle(Shortcut::DevTools);
-                Ok(())
+            UiCommand::PaletteRun { id, q } => self.palette_run(&id, &q)?,
+            UiCommand::PaletteClose => self.close_palette(true),
+            UiCommand::PaletteQuery { .. }
+            | UiCommand::PaletteSize { .. }
+            | UiCommand::FocusSidebar => {} // Handled in `handle_ui`.
+            UiCommand::Pin { tab: id, pinned } => {
+                self.browser.tabs_mut().set_pinned(tab(id), pinned)?
             }
-            UiCommand::Palette => {
-                self.toggle_palette();
-                Ok(())
+            UiCommand::KeepAwake { tab: id, on } => {
+                self.browser.set_keep_awake(tab(id), on, now)?
             }
-            UiCommand::PaletteQuery { q } => {
-                self.palette_query(&q);
-                return; // Nothing in the browser changed.
-            }
-            UiCommand::PaletteRun { id, q } => self.palette_run(&id, &q),
-            UiCommand::PaletteClose => {
-                self.close_palette(true);
-                Ok(())
-            }
-            UiCommand::PaletteSize { height } => {
-                if let Some(p) = self.palette.as_mut() {
-                    p.height = height;
-                }
-                self.place_palette();
-                return;
-            }
-            UiCommand::Pin { tab: id, pinned } => self
-                .browser
-                .tabs_mut()
-                .set_pinned(tab(id), pinned)
-                .map_err(|e| e.to_string()),
-            UiCommand::KeepAwake { tab: id, on } => self
-                .browser
-                .set_keep_awake(tab(id), on, now)
-                .map_err(|e| e.to_string()),
             UiCommand::SwitchWorkspace { workspace } => {
-                self.switch_workspace(WorkspaceId(workspace))
+                self.switch_workspace(WorkspaceId(workspace))?
             }
-            UiCommand::NewWorkspace => self.new_workspace(),
-            UiCommand::FocusSidebar => {
-                View::from(&self.ui).request_focus();
-                return;
-            }
+            UiCommand::NewWorkspace => self.new_workspace()?,
             UiCommand::RenameWorkspace { workspace, name } => {
                 let name = ui::clean_name(&name);
-                if name.is_empty() {
-                    Ok(())
-                } else {
+                if !name.is_empty() {
                     self.browser
                         .tabs_mut()
-                        .rename_workspace(WorkspaceId(workspace), name)
-                        .map_err(|e| e.to_string())
+                        .rename_workspace(WorkspaceId(workspace), name)?;
                 }
             }
             UiCommand::WorkspaceStyle {
                 workspace,
                 color,
                 icon,
-            } => self
-                .browser
-                .tabs_mut()
-                .set_workspace_style(
-                    WorkspaceId(workspace),
-                    color.filter(|c| *c < ui::GROUP_COLORS),
-                    icon.as_deref().and_then(ui::clean_icon),
-                )
-                .map_err(|e| e.to_string()),
+            } => self.browser.tabs_mut().set_workspace_style(
+                WorkspaceId(workspace),
+                color.filter(|c| *c < ui::GROUP_COLORS),
+                icon.as_deref().and_then(ui::clean_icon),
+            )?,
             UiCommand::DeleteWorkspace { workspace } => {
-                self.delete_workspace(WorkspaceId(workspace))
+                self.delete_workspace(WorkspaceId(workspace))?
             }
-            UiCommand::MoveToWorkspace { tab: id, workspace } => self
-                .browser
-                .move_to_workspace(tab(id), WorkspaceId(workspace), now)
-                .map_err(|e| e.to_string()),
-            UiCommand::NewGroup { tab: id } => self.new_group(tab(id)),
+            UiCommand::MoveToWorkspace { tab: id, workspace } => {
+                self.browser
+                    .move_to_workspace(tab(id), WorkspaceId(workspace), now)?
+            }
+            UiCommand::NewGroup { tab: id } => self.new_group(tab(id))?,
             UiCommand::SetGroup { tab: id, group } => self
                 .browser
                 .tabs_mut()
-                .set_group(tab(id), group.map(GroupId))
-                .map_err(|e| e.to_string()),
-            UiCommand::RenameGroup { group, name } => self
-                .browser
-                .tabs_mut()
-                .group_mut(GroupId(group))
-                .map(|g| g.name = ui::clean_name(&name))
-                .map_err(|e| e.to_string()),
-            UiCommand::GroupColor { group, color } => self
-                .browser
-                .tabs_mut()
-                .group_mut(GroupId(group))
-                .map(|g| g.color = color % ui::GROUP_COLORS)
-                .map_err(|e| e.to_string()),
-            UiCommand::CollapseGroup { group, collapsed } => self
-                .browser
-                .tabs_mut()
-                .group_mut(GroupId(group))
-                .map(|g| g.collapsed = collapsed)
-                .map_err(|e| e.to_string()),
-            UiCommand::Ungroup { group } => self
-                .browser
-                .tabs_mut()
-                .remove_group(GroupId(group))
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
-            UiCommand::CloseGroup { group } => self
-                .browser
-                .close_group(GroupId(group), now)
-                .map_err(|e| e.to_string()),
+                .set_group(tab(id), group.map(GroupId))?,
+            UiCommand::RenameGroup { group, name } => {
+                self.browser.tabs_mut().group_mut(GroupId(group))?.name = ui::clean_name(&name)
+            }
+            UiCommand::GroupColor { group, color } => {
+                self.browser.tabs_mut().group_mut(GroupId(group))?.color = color % ui::GROUP_COLORS
+            }
+            UiCommand::CollapseGroup { group, collapsed } => {
+                self.browser.tabs_mut().group_mut(GroupId(group))?.collapsed = collapsed
+            }
+            UiCommand::Ungroup { group } => {
+                self.browser.tabs_mut().remove_group(GroupId(group))?;
+            }
+            UiCommand::CloseGroup { group } => self.browser.close_group(GroupId(group), now)?,
             UiCommand::MoveTab {
                 tab: id,
                 before,
                 group,
-            } => self
-                .browser
-                .tabs_mut()
-                .move_tab_before(tab(id), before.map(rb_core::TabId), group.map(GroupId))
-                .map_err(|e| e.to_string()),
-        };
-        if let Err(e) = result {
-            warn!(error = %e, "UI command failed");
+            } => self.browser.tabs_mut().move_tab_before(
+                tab(id),
+                before.map(rb_core::TabId),
+                group.map(GroupId),
+            )?,
         }
-        self.browser.pump_events(now);
-        self.refresh();
+        Ok(())
     }
 
-    /// Go back or forward in a tab's history.
-    fn history(&mut self, tab: rb_core::TabId, back: bool) -> Result<(), String> {
+    /// Open `url` in a new tab of workspace `ws` and show it.
+    fn open_tab(&mut self, ws: WorkspaceId, url: &str) -> CmdResult {
+        let now = self.now();
+        let id = self.browser.open(ws, url, now)?;
+        Ok(self.browser.activate(id, now)?)
+    }
+
+    /// Go back or forward in the active tab's history.
+    fn go(&mut self, back: bool) -> CmdResult {
+        let Some(tab) = self.active() else {
+            return Ok(());
+        };
         let cmd = if back {
             Command::GoBack { tab }
         } else {
             Command::GoForward { tab }
         };
-        self.browser
-            .engine_mut()
-            .execute(cmd)
-            .map_err(|e| e.to_string())
+        Ok(self.browser.engine_mut().execute(cmd)?)
     }
 
     /// Show workspace `to`. An empty workspace gets a new tab.
-    fn switch_workspace(&mut self, to: WorkspaceId) -> Result<(), String> {
-        let now = self.now();
-        let from = self.workspace;
+    fn switch_workspace(&mut self, to: WorkspaceId) -> CmdResult {
         let shown = self
             .browser
-            .switch_workspace(from, to, now)
-            .map_err(|e| e.to_string())?;
+            .switch_workspace(self.workspace, to, self.now())?;
         self.workspace = to;
         if shown.is_none() {
             let home = self.home.clone();
-            self.browser
-                .open(to, &home, now)
-                .and_then(|id| self.browser.activate(id, now))
-                .map_err(|e| e.to_string())?;
+            self.open_tab(to, &home)?;
         }
         info!(workspace = %to, "switched workspace");
         self.focus_active();
         Ok(())
     }
 
-    fn new_workspace(&mut self) -> Result<(), String> {
+    fn new_workspace(&mut self) -> CmdResult {
         let names: Vec<String> = self
             .browser
             .tabs()
@@ -1497,10 +1447,10 @@ impl Shell {
 
     /// Delete a workspace and its tabs. Deleting the one on screen shows the
     /// one before it (or after it) first. The last one cannot be deleted.
-    fn delete_workspace(&mut self, ws: WorkspaceId) -> Result<(), String> {
+    fn delete_workspace(&mut self, ws: WorkspaceId) -> CmdResult {
         let ids: Vec<WorkspaceId> = self.browser.tabs().workspaces().map(|w| w.id).collect();
         let Some(pos) = ids.iter().position(|w| *w == ws) else {
-            return Err(format!("unknown workspace {ws}"));
+            return Err(format!("unknown workspace {ws}").into());
         };
         if ids.len() == 1 {
             return Err("the last workspace cannot be deleted".into());
@@ -1509,13 +1459,13 @@ impl Shell {
             let other = if pos > 0 { ids[pos - 1] } else { ids[pos + 1] };
             self.switch_workspace(other)?;
         }
-        self.browser.remove_workspace(ws).map_err(|e| e.to_string())
+        Ok(self.browser.remove_workspace(ws)?)
     }
 
     /// Put `tab` in a new, unnamed group, in the first colour not used yet.
-    fn new_group(&mut self, tab: rb_core::TabId) -> Result<(), String> {
+    fn new_group(&mut self, tab: rb_core::TabId) -> CmdResult {
         let tabs = self.browser.tabs();
-        let ws = tabs.tab(tab).map_err(|e| e.to_string())?.workspace;
+        let ws = tabs.tab(tab)?.workspace;
         let used: Vec<u8> = tabs.groups_in(ws).map(|g| g.color).collect();
         // Blue first, grey last.
         let color = (1..ui::GROUP_COLORS)
@@ -1523,8 +1473,8 @@ impl Shell {
             .find(|c| !used.contains(c))
             .unwrap_or(u8::try_from(used.len()).unwrap_or(0) % ui::GROUP_COLORS);
         let tabs = self.browser.tabs_mut();
-        let group = tabs.add_group(ws, "", color).map_err(|e| e.to_string())?;
-        tabs.set_group(tab, Some(group)).map_err(|e| e.to_string())
+        let group = tabs.add_group(ws, "", color)?;
+        Ok(tabs.set_group(tab, Some(group))?)
     }
 
     fn update_title(&self) {
@@ -1568,68 +1518,47 @@ impl Shell {
         }
     }
 
+    /// A keyboard shortcut (or the same command from the UI).
     fn handle(&mut self, shortcut: Shortcut) {
+        if let Err(e) = self.shortcut(shortcut) {
+            warn!(?shortcut, error = %e, "shortcut failed");
+        }
+        self.browser.pump_events(self.now());
+        self.refresh();
+    }
+
+    fn shortcut(&mut self, shortcut: Shortcut) -> CmdResult {
         let now = self.now();
-        let result = match shortcut {
-            Shortcut::NewTab => self
-                .browser
-                .open(self.workspace, &self.home.clone(), now)
-                .and_then(|id| self.browser.activate(id, now)),
-            Shortcut::CloseTab => match self.active() {
-                Some(id) => self.browser.close(id, now).map(|_| ()),
-                None => Ok(()),
-            },
-            Shortcut::NextTab => {
-                self.cycle(1);
-                Ok(())
+        let active = self.active();
+        match (shortcut, active) {
+            (Shortcut::NewTab, _) => {
+                let home = self.home.clone();
+                self.open_tab(self.workspace, &home)?;
             }
-            Shortcut::PreviousTab => {
-                self.cycle(-1);
-                Ok(())
+            (Shortcut::CloseTab, Some(id)) => {
+                self.browser.close(id, now)?;
             }
-            Shortcut::Reload => match self.active() {
-                Some(tab) => self
-                    .browser
-                    .engine_mut()
-                    .execute(Command::Reload { tab })
-                    .map_err(Into::into),
-                None => Ok(()),
-            },
-            Shortcut::SleepOthers => {
+            (Shortcut::NextTab, _) => self.cycle(1),
+            (Shortcut::PreviousTab, _) => self.cycle(-1),
+            (Shortcut::Reload, Some(tab)) => {
+                self.browser.engine_mut().execute(Command::Reload { tab })?
+            }
+            (Shortcut::SleepOthers, _) => {
                 let n = self.browser.sleep_hidden_tabs(now);
                 info!(frozen = n, "slept hidden tabs");
-                Ok(())
             }
-            Shortcut::CommandBar => {
-                self.toggle_palette();
-                Ok(())
+            (Shortcut::CommandBar, _) => self.toggle_palette(),
+            (Shortcut::NewPrivateWindow, _) => open_private_window(),
+            (Shortcut::Downloads, _) => self.toggle_downloads_page(),
+            (Shortcut::DevTools, Some(id)) => {
+                let open = self.browser.engine_mut().toggle_devtools(id)?;
+                info!(tab = %id, open, "devtools");
             }
-            Shortcut::NewPrivateWindow => {
-                open_private_window();
-                Ok(())
-            }
-            Shortcut::Downloads => {
-                self.toggle_downloads_page();
-                Ok(())
-            }
-            Shortcut::DevTools => match self.active() {
-                Some(id) => self
-                    .browser
-                    .engine_mut()
-                    .toggle_devtools(id)
-                    .map(|open| info!(tab = %id, open, "devtools"))
-                    .map_err(Into::into),
-                None => Ok(()),
-            },
-            Shortcut::MoveTabUp | Shortcut::MoveTabDown => match self.active() {
-                Some(id) => self
-                    .browser
-                    .tabs_mut()
-                    .move_step(id, shortcut == Shortcut::MoveTabDown)
-                    .map_err(Into::into),
-                None => Ok(()),
-            },
-            Shortcut::Workspace(n) => {
+            (Shortcut::MoveTabUp | Shortcut::MoveTabDown, Some(id)) => self
+                .browser
+                .tabs_mut()
+                .move_step(id, shortcut == Shortcut::MoveTabDown)?,
+            (Shortcut::Workspace(n), _) => {
                 let ids: Vec<WorkspaceId> =
                     self.browser.tabs().workspaces().map(|w| w.id).collect();
                 let target = match n {
@@ -1637,41 +1566,21 @@ impl Shell {
                     None => ids.last().copied(),
                 };
                 if let Some(to) = target.filter(|to| *to != self.workspace) {
-                    if let Err(e) = self.switch_workspace(to) {
-                        warn!(error = %e, "switch workspace failed");
-                    }
+                    self.switch_workspace(to)?;
                 }
-                Ok(())
             }
-            Shortcut::Back | Shortcut::Forward => {
-                if let Some(id) = self.active() {
-                    if let Err(e) = self.history(id, shortcut == Shortcut::Back) {
-                        warn!(error = %e, "history failed");
-                    }
-                }
-                Ok(())
-            }
-            Shortcut::FocusAddress => {
+            (Shortcut::Back | Shortcut::Forward, _) => self.go(shortcut == Shortcut::Back)?,
+            (Shortcut::FocusAddress, _) => {
                 if let Some(toolbar) = &self.toolbar {
                     View::from(toolbar).request_focus();
                 }
-                if let Some(frame) = self
-                    .toolbar
-                    .as_ref()
-                    .and_then(|t| t.browser())
-                    .and_then(|b| b.main_frame())
-                {
-                    let code = CefString::from("window.rb && rb.focusAddress();");
-                    frame.execute_java_script(Some(&code), None, 0);
-                }
-                Ok(())
+                run_js(self.toolbar.as_ref(), "window.rb && rb.focusAddress();");
             }
-        };
-        if let Err(e) = result {
-            warn!(?shortcut, error = %e, "shortcut failed");
+            // Commands on the active tab, with none.
+            (Shortcut::CloseTab | Shortcut::Reload | Shortcut::DevTools, None)
+            | (Shortcut::MoveTabUp | Shortcut::MoveTabDown, None) => {}
         }
-        self.browser.pump_events(now);
-        self.refresh();
+        Ok(())
     }
 
     fn tick(&mut self) {
@@ -1942,41 +1851,6 @@ fn on_page_layout() {
     }
 }
 
-/// The downloads page's view, in a window overlay (hidden until opened).
-fn create_downloads_page(window: &Window) -> Option<DownloadsPage> {
-    let slot = panel_create(None)?;
-    slot.set_to_fill_layout();
-    let mut v = View::from(&slot);
-    let overlay = window.add_overlay_view(Some(&mut v), DockingMode::CUSTOM, 1)?;
-    overlay.set_visible(0);
-    Some(DownloadsPage {
-        view: None,
-        slot,
-        overlay,
-        open: false,
-        sent: String::new(),
-    })
-}
-
-/// The command bar's view, in a window overlay (hidden until opened).
-fn create_palette(window: &Window) -> Option<Palette> {
-    // A windowed CEF view cannot be transparent (only off-screen rendering
-    // can), so the rounded corners get their backdrop from `poll_backdrop`.
-    let slot = panel_create(None)?;
-    slot.set_to_fill_layout();
-    let mut v = View::from(&slot);
-    let overlay = window.add_overlay_view(Some(&mut v), DockingMode::CUSTOM, 1)?;
-    overlay.set_visible(0);
-    Some(Palette {
-        view: None,
-        slot,
-        overlay,
-        open: false,
-        height: 120,
-        backdrop: None,
-    })
-}
-
 /// A browser-UI view (Alloy style, our own page, the UI client).
 fn create_ui_view(shared: &Arc<Shared>, html: &str, size: Size) -> Option<BrowserView> {
     let mut client = rb_engine_cef::ui_client(shared.clone());
@@ -2104,8 +1978,16 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
 
     let corners = create_corners(&window, ground);
     // Under the command bar, so Ctrl+K works over the downloads page.
-    let downloads_page = create_downloads_page(&window);
-    let palette = create_palette(&window);
+    let downloads_page =
+        OverlayPage::create(&window).map(|page| DownloadsPage { page, shown: None });
+    // A windowed CEF view cannot be transparent (only off-screen rendering
+    // can), so the command bar's rounded corners get their backdrop from
+    // `poll_backdrop`.
+    let palette = OverlayPage::create(&window).map(|page| Palette {
+        page,
+        height: 120,
+        backdrop: None,
+    });
     // The main window's history is saved encrypted next to the session;
     // without a key (or in a private window) it stays in memory.
     let history_file = config
@@ -2432,7 +2314,7 @@ wrap_task! {
             APP.with(|cell| {
                 if let Ok(shells) = cell.try_borrow() {
                     for app in shells.iter() {
-                        app.place_corners();
+                        app.place_overlays();
                     }
                 }
             });

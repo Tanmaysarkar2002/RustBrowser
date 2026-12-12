@@ -9,8 +9,7 @@
 
 use rb_core::{GroupId, IdGen, Millis, PageSnapshot, TabId, TabState, WorkspaceId};
 use rb_lifecycle::{Signals, TabInfo};
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TabError {
@@ -26,7 +25,7 @@ pub enum TabError {
     LastWorkspace,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tab {
     pub id: TabId,
     pub workspace: WorkspaceId,
@@ -44,7 +43,6 @@ pub struct Tab {
     /// The page's form fields and scroll position, saved when the tab was
     /// discarded and re-applied when it is restored. Memory only: it may hold
     /// anything the user typed, so sessions do not persist it (yet).
-    #[serde(skip)]
     pub snapshot: Option<PageSnapshot>,
 }
 
@@ -63,7 +61,7 @@ impl Tab {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub id: GroupId,
     pub workspace: WorkspaceId,
@@ -73,7 +71,7 @@ pub struct Group {
     pub collapsed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
     pub id: WorkspaceId,
     pub name: String,
@@ -83,9 +81,7 @@ pub struct Workspace {
     /// Chosen by the user: a palette index (like group colours) and a short
     /// icon (an emoji). `None`: picked from the workspace's position / its
     /// initial.
-    #[serde(default)]
     pub color: Option<u8>,
-    #[serde(default)]
     pub icon: Option<String>,
 }
 
@@ -99,12 +95,11 @@ pub struct Activation {
     pub from_state: TabState,
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone)]
 pub struct TabStore {
     tabs: BTreeMap<TabId, Tab>,
     groups: BTreeMap<GroupId, Group>,
     workspaces: BTreeMap<WorkspaceId, Workspace>,
-    #[serde(skip)]
     ids: IdGen,
 }
 
@@ -421,30 +416,36 @@ impl TabStore {
 
     /// Restore the order invariant: pinned tabs first, then each group's
     /// tabs together, where its first tab is. Otherwise keeps the order.
+    /// One stable sort: O(n log n) in the workspace's tabs.
     fn normalize(&mut self, workspace: WorkspaceId) {
         let Some(ws) = self.workspaces.get_mut(&workspace) else {
             return;
         };
         let tabs = &self.tabs;
-        let mut order = Vec::with_capacity(ws.order.len());
-        order.extend(ws.order.iter().copied().filter(|t| tabs[t].pinned));
-        let mut placed: Vec<GroupId> = Vec::new();
-        for &t in ws.order.iter().filter(|t| !tabs[*t].pinned) {
-            match tabs[&t].group {
-                None => order.push(t),
-                Some(g) if !placed.contains(&g) => {
-                    placed.push(g);
-                    order.extend(
-                        ws.order
-                            .iter()
-                            .copied()
-                            .filter(|m| !tabs[m].pinned && tabs[m].group == Some(g)),
-                    );
-                }
-                Some(_) => {}
+        // Where each group's first unpinned tab is.
+        let mut first: HashMap<GroupId, usize> = HashMap::new();
+        for (i, t) in ws.order.iter().enumerate() {
+            let tab = &tabs[t];
+            if let (false, Some(g)) = (tab.pinned, tab.group) {
+                first.entry(g).or_insert(i);
             }
         }
-        ws.order = order;
+        let mut keyed: Vec<((bool, usize), TabId)> = ws
+            .order
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let tab = &tabs[t];
+                let slot = match (tab.pinned, tab.group) {
+                    (false, Some(g)) => first[&g],
+                    _ => i,
+                };
+                ((!tab.pinned, slot), *t)
+            })
+            .collect();
+        keyed.sort_by_key(|(key, _)| *key);
+        ws.order.clear();
+        ws.order.extend(keyed.into_iter().map(|(_, t)| t));
     }
 
     /// Pin or unpin a tab. Pinned tabs come first in their workspace: pinning
@@ -482,15 +483,17 @@ impl TabStore {
         if old == group && !(group.is_some() && tab.pinned) {
             return Ok(());
         }
-        let order: Vec<TabId> = self.workspace(workspace)?.order.clone();
         // Where to put it: after the last tab of the group it joins, or of
         // the group it leaves.
-        let anchor_group = group.or(old);
-        let anchor = order
-            .iter()
-            .rev()
-            .find(|t| **t != id && anchor_group.is_some() && self.tabs[*t].group == anchor_group)
-            .copied();
+        let anchor = group.or(old).and_then(|g| {
+            self.workspace(workspace)
+                .ok()?
+                .order
+                .iter()
+                .rev()
+                .find(|t| **t != id && self.tabs[*t].group == Some(g))
+                .copied()
+        });
         let t = self.tab_mut(id)?;
         t.group = group;
         if group.is_some() {
@@ -947,5 +950,57 @@ mod tests {
         s.tab_mut(t).unwrap().memory_bytes = Some(10);
         s.set_state(t, TabState::Discarded, Millis(5)).unwrap();
         assert_eq!(s.tab(t).unwrap().memory_bytes, None);
+    }
+
+    /// The quadratic original, kept as the specification.
+    fn normalize_reference(s: &TabStore, order: &[TabId]) -> Vec<TabId> {
+        let tabs = &s.tabs;
+        let mut out: Vec<TabId> = order.iter().copied().filter(|t| tabs[t].pinned).collect();
+        let mut placed: Vec<GroupId> = Vec::new();
+        for &t in order.iter().filter(|t| !tabs[*t].pinned) {
+            match tabs[&t].group {
+                None => out.push(t),
+                Some(g) if !placed.contains(&g) => {
+                    placed.push(g);
+                    out.extend(
+                        order
+                            .iter()
+                            .copied()
+                            .filter(|m| !tabs[m].pinned && tabs[m].group == Some(g)),
+                    );
+                }
+                Some(_) => {}
+            }
+        }
+        out
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn normalize_matches_reference(
+            layout in proptest::collection::vec((proptest::bool::weighted(0.2), proptest::option::of(0u8..4)), 0..40),
+            shuffle in proptest::collection::vec(proptest::prelude::any::<proptest::sample::Index>(), 0..40),
+        ) {
+            let (mut s, ws) = store();
+            let groups: Vec<_> = (0..4).map(|_| s.add_group(ws, "G", 0).unwrap()).collect();
+            for (i, (pinned, group)) in layout.iter().enumerate() {
+                let t = s.open(ws, format!("https://{i}.example/"), None, Millis::ZERO).unwrap();
+                let tab = s.tab_mut(t).unwrap();
+                tab.pinned = *pinned;
+                tab.group = if *pinned { None } else { group.map(|g| groups[g as usize]) };
+            }
+            // Scramble the order directly, bypassing the invariant.
+            let order = &mut s.workspaces.get_mut(&ws).unwrap().order;
+            for (i, ix) in shuffle.iter().enumerate() {
+                let n = order.len();
+                if n > 0 {
+                    order.swap(i % n, ix.index(n));
+                }
+            }
+            let scrambled = s.workspace(ws).unwrap().order.clone();
+            let want = normalize_reference(&s, &scrambled);
+            s.normalize(ws);
+            proptest::prop_assert_eq!(&s.workspace(ws).unwrap().order, &want);
+        }
     }
 }

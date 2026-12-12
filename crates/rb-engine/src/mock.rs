@@ -81,12 +81,6 @@ impl MockEngine {
                 .sum::<u64>()
     }
 
-    pub fn view_bytes(&self, tab: TabId) -> Option<u64> {
-        self.views
-            .get(&tab)
-            .map(|v| v.bytes(self.frozen_retained_pct))
-    }
-
     fn view(&mut self, tab: TabId) -> Result<&mut MockView, EngineError> {
         self.views.get_mut(&tab).ok_or(EngineError::NoView(tab))
     }

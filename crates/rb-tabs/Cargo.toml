@@ -9,8 +9,15 @@ publish.workspace = true
 [dependencies]
 rb-core.workspace = true
 rb-lifecycle.workspace = true
-serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+
+[[bench]]
+name = "store"
+harness = false
 
 [lints]
 workspace = true

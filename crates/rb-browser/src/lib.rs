@@ -72,10 +72,6 @@ impl<E: Engine> Browser<E> {
         self.stats
     }
 
-    pub fn policy_mut(&mut self) -> &mut Policy {
-        &mut self.policy
-    }
-
     pub fn add_workspace(&mut self, name: &str) -> WorkspaceId {
         self.tabs.add_workspace(name)
     }

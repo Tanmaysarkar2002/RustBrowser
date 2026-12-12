@@ -342,15 +342,7 @@ pub fn host_of(url: &str) -> String {
     {
         return String::new();
     }
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority.rsplit('@').next().unwrap_or("");
-    let host = if host.starts_with('[') {
-        host.split_inclusive(']').next().unwrap_or(host)
-    } else {
-        host.split(':').next().unwrap_or(host)
-    };
-    host.to_owned()
+    rb_core::url::host(url).to_owned()
 }
 
 /// A URL shown as a title before the page has given one: no scheme, no

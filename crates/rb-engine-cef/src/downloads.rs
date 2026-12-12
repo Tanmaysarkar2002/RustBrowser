@@ -228,13 +228,6 @@ impl DownloadList {
         }
     }
 
-    pub fn path_of(&self, id: u32) -> Option<&Path> {
-        self.items
-            .iter()
-            .find(|d| d.id == id)
-            .map(|d| d.path.as_path())
-    }
-
     /// Forget finished downloads (the files stay).
     pub fn clear_finished(&mut self) {
         self.items.retain(|d| d.state == DownloadState::InProgress);

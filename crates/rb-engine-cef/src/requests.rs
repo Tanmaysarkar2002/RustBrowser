@@ -182,10 +182,6 @@ pub fn downloads(window: WindowKey) -> Vec<Download> {
     with(window, |w| w.downloads.items.clone())
 }
 
-pub fn download_path(window: WindowKey, id: u32) -> Option<PathBuf> {
-    with(window, |w| w.downloads.path_of(id).map(PathBuf::from))
-}
-
 fn callback(window: WindowKey, id: u32) -> Option<DownloadItemCallback> {
     with(window, |w| w.cancels.get(&id).cloned())
 }

@@ -1902,9 +1902,6 @@ dependencies = [
 [[package]]
 name = "rb-core"
 version = "0.1.0"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "rb-engine"
@@ -1932,9 +1929,9 @@ dependencies = [
 name = "rb-lifecycle"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "proptest",
  "rb-core",
- "serde",
  "thiserror 2.0.21",
 ]
 
@@ -1942,6 +1939,7 @@ dependencies = [
 name = "rb-metrics"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "rb-core",
 ]
 
@@ -1952,6 +1950,7 @@ dependencies = [
  "adblock",
  "arc-swap",
  "criterion",
+ "rb-core",
 ]
 
 [[package]]
@@ -1959,6 +1958,7 @@ name = "rb-session"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "criterion",
  "rb-core",
  "rb-tabs",
  "rb-vault",
@@ -1983,9 +1983,10 @@ dependencies = [
 name = "rb-tabs"
 version = "0.1.0"
 dependencies = [
+ "criterion",
+ "proptest",
  "rb-core",
  "rb-lifecycle",
- "serde",
  "thiserror 2.0.21",
 ]
 

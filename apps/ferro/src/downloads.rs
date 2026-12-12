@@ -24,6 +24,8 @@ pub struct DownloadStore {
     pub unseen: bool,
     /// Changed since last saved.
     dirty: bool,
+    /// Bumped by every change, so the UI rebuilds only what changed.
+    revision: u64,
 }
 
 impl DownloadStore {
@@ -46,7 +48,12 @@ impl DownloadStore {
             live: HashMap::new(),
             unseen: false,
             dirty: false,
+            revision: 0,
         }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn saved(&self) -> bool {
@@ -100,6 +107,9 @@ impl DownloadStore {
                 }
             }
         }
+        if changed {
+            self.revision += 1;
+        }
         changed
     }
 
@@ -132,6 +142,7 @@ impl DownloadStore {
     pub fn remove(&mut self, id: u64) -> Option<u32> {
         let record = self.history.remove(id)?;
         self.dirty = true;
+        self.revision += 1;
         if matches!(record.state, RecordState::Interrupted) {
             remove_partial(&record.path);
         }
@@ -149,6 +160,7 @@ impl DownloadStore {
             return Vec::new();
         }
         self.dirty = true;
+        self.revision += 1;
         let mut cef = Vec::new();
         for r in gone {
             if r.state == RecordState::Interrupted {
@@ -236,21 +248,12 @@ fn ui_download(r: &Record, check_file: bool) -> UiDownload {
 /// "https://files.example/a.zip" → "files.example". Only web addresses (and
 /// blobs made by a web page) name a site.
 pub fn site_of(url: &str) -> String {
-    let rest = url.strip_prefix("blob:").unwrap_or(url);
-    let Some(rest) = rest
-        .strip_prefix("https://")
-        .or_else(|| rest.strip_prefix("http://"))
-    else {
-        return String::new();
-    };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = host.rsplit('@').next().unwrap_or(host);
-    host.to_ascii_lowercase()
-}
-
-/// Only web addresses are downloaded again.
-pub fn can_fetch_again(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
+    let url = url.strip_prefix("blob:").unwrap_or(url);
+    if rb_core::url::is_web(url) {
+        rb_core::url::authority(url).to_ascii_lowercase()
+    } else {
+        String::new()
+    }
 }
 
 /// Delete the partial file Ferro left for `path`, if there is one.
@@ -286,6 +289,7 @@ mod tests {
         assert!(!s.button().any);
         assert!(s.sync(&[live(7, DownloadState::InProgress, 10)], false));
         assert!(!s.sync(&[live(7, DownloadState::InProgress, 10)], false));
+        assert_eq!(s.revision(), 1, "only changes count");
         let b = s.button();
         assert_eq!((b.running, b.progress), (1, Some(0.1)));
         let id = s.page()[0].id;
@@ -338,8 +342,5 @@ mod tests {
         assert_eq!(site_of("blob:https://a.example/uuid"), "a.example");
         assert_eq!(site_of("data:text/plain,hi"), "");
         assert_eq!(site_of("http://10.0.0.2:8080/x"), "10.0.0.2:8080");
-        assert!(can_fetch_again("https://a.example/f"));
-        assert!(!can_fetch_again("blob:https://a.example/uuid"));
-        assert!(!can_fetch_again("file:///etc/passwd"));
     }
 }

@@ -319,10 +319,6 @@ impl CefEngine {
         requests::downloads(self.shared.window)
     }
 
-    pub fn download_path(&self, id: u32) -> Option<std::path::PathBuf> {
-        requests::download_path(self.shared.window, id)
-    }
-
     pub fn cancel_download(&self, id: u32) {
         requests::cancel_download(self.shared.window, id);
     }
@@ -757,10 +753,6 @@ impl CefEngine {
         }
         debug!(%tab, back, "history step past Chromium's entries");
         Ok(())
-    }
-
-    pub fn view_count(&self) -> usize {
-        self.views.len()
     }
 
     /// Open DevTools for `tab`, docked beside the page, or close it if open.
@@ -1642,7 +1634,7 @@ wrap_resource_request_handler! {
             match self.privacy.decide(&url, &source, resource_type(request.resource_type())) {
                 Decision::Allow => ReturnValue::CONTINUE,
                 // TODO: serve redirect resources (no-op scripts) by rewriting the request URL.
-                Decision::Block | Decision::Redirect(_) => {
+                Decision::Block => {
                     *self.shared.blocked_map().entry(self.tab).or_insert(0) += 1;
                     ReturnValue::CANCEL
                 }
