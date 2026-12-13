@@ -1874,9 +1874,14 @@ fn show_in_folder(path: &std::path::Path) {
         .spawn();
     #[cfg(target_os = "windows")]
     let result = {
-        let mut arg = std::ffi::OsString::from("/select,");
+        // Explorer wants `/select,"C:\a b\f.txt"`. `arg` would quote the whole
+        // `/select,...` when the path has a space, which Explorer ignores and
+        // opens Documents instead. Windows paths cannot contain `"`.
+        use std::os::windows::process::CommandExt;
+        let mut arg = std::ffi::OsString::from("/select,\"");
         arg.push(path);
-        std::process::Command::new("explorer").arg(arg).spawn()
+        arg.push("\"");
+        std::process::Command::new("explorer").raw_arg(arg).spawn()
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let result = match path.parent() {

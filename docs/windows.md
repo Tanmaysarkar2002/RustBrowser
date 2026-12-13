@@ -43,7 +43,7 @@ The usual options work, for example:
 ## Tests
 
 ```powershell
-cargo test --workspace                 # the core crates, no CEF
+cargo test                             # the core crates, no CEF (--workspace would add the CEF crates)
 cargo test -p rb-metrics               # includes Windows memory and CPU sampling against real processes
 cargo test -p ferro -p rb-engine-cef   # shell and engine logic (needs the CEF build)
 ```
