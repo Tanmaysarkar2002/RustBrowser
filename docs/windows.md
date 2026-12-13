@@ -55,6 +55,7 @@ The UI tests need Node.js and Playwright: `npm i -g playwright`, then `node apps
 Tick each one, and note anything that looks different from Linux.
 
 1. **It starts** with the sidebar, the toolbar and a page. In the console, there's a `shields` line and no errors about the sandbox.
+   - The window, the taskbar and `ferro.exe` in Explorer show Ferro's logo (Fe on a glowing tile), not CEF's. Task Manager lists the process as **Ferro**.
 2. **The sandbox is on.**
    - In Task Manager, open **Details**. Right-click a column header and add **Integrity level**, and **AppContainer** if offered.
    - Ferro's renderer processes (`ferro.exe` with `--type=renderer` in the **Command line** column) must show **Untrusted** or **Low**, never Medium.

@@ -43,7 +43,7 @@ Ferro's shell also had Linux-only parts:
 ## Alternatives considered
 - **Run without the sandbox (`no_sandbox`) on Windows for now.** This is the shortest path, and the one the brief forbids.
 - **Link `cef_sandbox.lib` into a Rust `main`.** CEF no longer supports this since the bootstrap host replaced it. The library is built with a specific MSVC toolchain and would tie Ferro to it.
-- **Ferro's own launcher executable instead of CEF's bootstrap.** It would add a custom icon and version information. It would also mean re-implementing the sandbox setup that CEF ships and tests. Branding the host executable (icon, version resource) can be done later with a resource editor, without changing the code.
+- **Ferro's own launcher executable instead of CEF's bootstrap.** It would add a custom icon and version information. It would also mean re-implementing the sandbox setup that CEF ships and tests. Instead, the bundle script brands the host with `ferro-brand` (`apps/ferro-brand`). It replaces the host's icons with Ferro's and its version strings with Ferro's name, so Explorer, the taskbar and Task Manager show Ferro. It edits only resources: the code sections stay byte-identical (checked against CEF 158's `bootstrap.exe` and `bootstrapc.exe`), and so does the sandbox setup.
 - **`cdylib` in `Cargo.toml`.** Simpler to build, but every Linux build would also link an unused 110 MB shared library.
 
 ## Consequences

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Ferro's logo. Ferro is Italian for iron: its symbol, Fe, and atomic
+       number, 26, glowing like metal in a forge. The letters are outlines of
+       Inter Display Bold and Inter SemiBold (SIL Open Font License), so the
+       logo does not depend on installed fonts. scripts/render-logo.js leaves
+       the number out of the small sizes, where it would be a smudge. -->
+  <defs>
+    <clipPath id="ferro-tile"><rect x="8" y="8" width="240" height="240" rx="64"/></clipPath>
+    <filter id="ferro-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="32"/></filter>
+  </defs>
+  <g clip-path="url(#ferro-tile)">
+    <rect width="256" height="256" fill="#1C1A24"/>
+    <g filter="url(#ferro-glow)">
+      <circle cx="70" cy="220" r="96" fill="#FF6A1A"/>
+      <circle cx="40" cy="250" r="60" fill="#FFD36B"/>
+      <circle cx="220" cy="40" r="80" fill="#4B3FB8"/>
+      <circle cx="200" cy="210" r="60" fill="#C2185B" opacity=".7"/>
+    </g>
+  </g>
+  <path fill="#FFFFFF" d="M72.1 160H88.9V127H126V113H88.9V93H128.7V78.5H72.1ZM159.2 161.3C173.2 161.3 184.3 153.3 186.5 141.8H171.7C170.3 146.3 165.9 149.2 159.7 149.2C151.2 149.2 146.3 143.7 146 135.2H187.1V130.9C187.1 113.2 175.6 100.9 158.6 100.9C142.1 100.9 130.3 113.6 130.3 131.2C130.3 148.7 141.7 161.3 159.2 161.3ZM146.1 124.9C147 117.7 151.7 113.2 158.9 113.2C166.2 113.2 171 117.7 171.9 124.9Z"/>
+  <path id="ferro-number" fill="#FFFFFF" fill-opacity=".75" d="M176.1 66H191V62.7H181.5V62.6L185.3 58.7C189.6 54.6 190.7 52.6 190.7 50.2C190.7 46.6 187.7 43.9 183.3 43.9C179 43.9 176 46.6 176 50.7H179.7C179.7 48.5 181.1 47.1 183.3 47.1C185.4 47.1 186.9 48.3 186.9 50.4C186.9 52.2 185.8 53.6 183.7 55.7L176.1 63.2ZM202.6 66.3C207.3 66.3 210.5 63.1 210.5 58.8C210.5 54.6 207.5 51.7 203.7 51.7C201.4 51.7 199.3 52.8 198.3 54.7H198.1C198.1 50.1 199.8 47.3 202.9 47.3C204.8 47.3 206 48.4 206.4 50H210.3C209.8 46.5 206.9 43.9 202.9 43.9C197.6 43.9 194.3 48.3 194.3 55.7C194.3 63.7 198.5 66.3 202.6 66.3ZM202.6 63.1C200.3 63.1 198.6 61.2 198.6 58.9C198.6 56.6 200.4 54.7 202.7 54.7C205 54.7 206.7 56.5 206.7 58.9C206.7 61.3 204.9 63.1 202.6 63.1Z"/>
+</svg>

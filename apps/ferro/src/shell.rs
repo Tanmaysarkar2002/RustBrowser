@@ -2383,6 +2383,7 @@ wrap_window_delegate! {
     impl WindowDelegate {
         fn on_window_created(&self, window: Option<&mut Window>) {
             if let Some(window) = window {
+                crate::brand::set_window_icons(window);
                 build_window(window.clone(), self.key, self.private);
             }
         }

@@ -62,4 +62,9 @@ if (Test-Path $pdb) { Copy-Item $pdb $Out }
 $hostExe = if ($Console) { "bootstrapc.exe" } else { "bootstrap.exe" }
 Copy-Item (Join-Path $target $hostExe) (Join-Path $Out "ferro.exe")
 
+# Give the host Ferro's icon and name, in place of CEF's, for Explorer, the
+# taskbar and Task Manager. Only its resources change, never its code.
+& cargo run -q --release -p ferro-brand -- (Join-Path $Out "ferro.exe") "apps\ferro\assets\ferro.ico"
+if ($LASTEXITCODE -ne 0) { throw "ferro-brand failed ($LASTEXITCODE)" }
+
 Write-Host "Ferro is in $Out (host: $hostExe). Run $Out\ferro.exe"

@@ -7,6 +7,8 @@
 //! process. Ferro never starts without it (study §8.8).
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+mod brand;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod corners;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod downloads;

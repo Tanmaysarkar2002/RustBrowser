@@ -146,6 +146,7 @@ const state = (o = {}) => ({
   check('clear msg', last() === JSON.stringify({ cmd: 'clear_downloads' }));
   await p.evaluate((s) => rb.render(s), state({ downloads: [{ id: 2, name: 'a', site: '', started: 1, received: 1, total: 2, state: 'progress' }] }));
   check('no clear while only running', !(await p.locator('#dl-clear').isVisible()));
+  check('logo, not the name, at the top', (await p.locator('.brand').innerText()).trim() === '' && (await p.locator('.brand .logo').getAttribute('aria-label')) === 'Ferro');
   // The menu button: everything the shortcuts do, with the shortcut shown.
   await p.evaluate((s) => rb.render(s), state({ bookmarked: false }));
   await p.click('#main-menu');
