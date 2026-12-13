@@ -821,10 +821,14 @@ impl CefEngine {
         // It sends a close request to the window that hosts it instead. The
         // shell refuses window closes that arrive right after this (see
         // `devtools_closed_recently`), and the engine undocks the view and
-        // reports the close itself. Removing the view right away crashes CEF,
-        // which is still tearing the browser down: the view is only hidden
-        // and marked stale here, and removed a little later by
-        // `drain_events`.
+        // reports the close itself. The view stays in the dock, hidden and
+        // marked stale, until the window closes: removed from its widget,
+        // Chromium's BrowserView behind it still gets the window's
+        // activation changes and dereferences its null widget
+        // (`BrowserView::FrameColorsChanged`), crashing the browser on the
+        // next window switch.
+        // ponytail: one hidden view per DevTools session for the window's
+        // life; remove it once its BrowserView is destroyed if that matters.
         *self
             .shared
             .devtools_closed_at
@@ -845,19 +849,6 @@ impl CefEngine {
             }
         }
         self.sync_dock();
-    }
-
-    /// Removes DevTools views closed more than a second ago.
-    fn remove_stale_devtools(&self) {
-        let settled = self
-            .shared
-            .devtools_closed_at
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(1));
-        if settled {
-            remove_children_with_id(&self.dock, STALE_DEVTOOLS_VIEW_ID);
-        }
     }
 
     /// Where the tab content (the page, without docked DevTools) is, in
@@ -1132,7 +1123,6 @@ impl Engine for CefEngine {
         let events =
             std::mem::take(&mut *self.shared.events.lock().unwrap_or_else(|e| e.into_inner()));
         let mut events = events;
-        self.remove_stale_devtools();
         self.settle_discards(&mut events);
         let now = std::time::Instant::now();
         for (tab, tracker) in &self.audio {
@@ -1304,16 +1294,6 @@ fn devtools_view_id(tab: TabId) -> i32 {
 
 /// Id of a docked DevTools view whose browser is closing.
 const STALE_DEVTOOLS_VIEW_ID: i32 = i32::MIN;
-
-fn remove_children_with_id(panel: &Panel, id: i32) {
-    for i in (0..i32::try_from(panel.child_view_count()).unwrap_or(0)).rev() {
-        if let Some(mut view) = panel.child_view_at(i) {
-            if view.id() == id {
-                panel.remove_child_view(Some(&mut view));
-            }
-        }
-    }
-}
 
 fn relayout_parent(view: &Panel) {
     match View::from(view).parent_view().and_then(|p| p.as_panel()) {
