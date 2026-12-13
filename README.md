@@ -5,6 +5,7 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 > **Status: Phase 1 spikes.** The Rust core builds and is tested. The CEF shell runs on Linux (sandboxed). The Windows port (sandboxed, through CEF's sandbox host) builds and awaits its first run: see [docs/windows.md](docs/windows.md) and [ADR 0013](docs/adr/0013-windows-sandbox-host.md). It has:
 >
 > - a live tab sidebar with pinned tabs and a right-click menu (pin, never sleep, close);
+> - a ⋯ menu at the top of the sidebar for everything else (new tab, private window, history, bookmarks, downloads, DevTools), with each command's shortcut shown beside it;
 > - workspaces and colour-coded, collapsible tab groups, with drag and drop ([ADR 0007](docs/adr/0007-groups-and-workspaces.md));
 > - session restore: tabs, pins and workspaces come back after a restart or crash, loading lazily ([ADR 0006](docs/adr/0006-session-file.md));
 > - a URL bar, and a Ctrl+K command bar that searches open tabs, bookmarks and history, opens addresses and runs commands;

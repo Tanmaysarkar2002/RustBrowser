@@ -1462,6 +1462,7 @@ impl Shell {
                 self.browser.close(tab(id), now)?;
             }
             UiCommand::NewTab => self.shortcut(Shortcut::NewTab)?,
+            UiCommand::NewPrivateWindow => self.shortcut(Shortcut::NewPrivateWindow)?,
             UiCommand::Navigate { input } => match (ui::to_url(&input), self.active()) {
                 (Some(url), Some(id)) => self
                     .browser

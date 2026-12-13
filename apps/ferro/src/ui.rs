@@ -231,6 +231,8 @@ pub enum UiCommand {
         tab: u64,
     },
     NewTab,
+    /// The sidebar's menu (Ctrl+Shift+N does the same).
+    NewPrivateWindow,
     /// Text typed into the address field.
     Navigate {
         input: String,
@@ -714,6 +716,10 @@ mod tests {
             }
         );
         assert!(parse_command(r#"{"cmd":"library","view":"cookies"}"#).is_err());
+        assert_eq!(
+            parse_command(r#"{"cmd":"new_private_window"}"#).unwrap(),
+            UiCommand::NewPrivateWindow
+        );
     }
 
     #[test]

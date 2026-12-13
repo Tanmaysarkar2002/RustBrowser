@@ -125,6 +125,7 @@
   .menu button { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 10px; border-radius: 6px; text-align: left; }
   .menu button:hover, .menu button:focus-visible { background: var(--accent-soft); outline: none; }
   .menu svg { flex: none; color: var(--ink-2); }
+  .menu .hint { margin-left: auto; padding-left: 12px; font-size: 11px; color: var(--ink-3); white-space: nowrap; }
   .menu hr { border: 0; border-top: 1px solid rgba(0,0,0,.08); margin: 4px 2px; }
 
   .downloads { flex: none; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.65); display: flex; flex-direction: column; gap: 8px; max-height: 210px; }
@@ -164,6 +165,7 @@
     <span class="brand">Ferro<span class="private-badge" id="private-badge"><svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11c3-4 15-4 18 0l-2 6h-4l-3-3-3 3H5z"/></svg>Private</span></span>
     <button class="icon-btn" id="palette" aria-label="Search and commands" title="Search tabs and commands (Ctrl K)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
     <button class="icon-btn" id="new-tab-top" aria-label="New tab" title="New tab (Ctrl T)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button class="icon-btn" id="main-menu" aria-label="Menu" aria-haspopup="menu" title="Menu"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
   </div>
 
   <p class="private-note" id="private-note">Tabs, cookies, site data and typed text in this window are kept in memory and forgotten when it closes. Files you download are kept.</p>
@@ -624,6 +626,15 @@
     expand: '<path d="M6 9l6 6 6-6"/>',
     move: '<path d="M5 12h14M13 6l6 6-6 6"/>',
     trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+    new_tab: '<path d="M12 5v14M5 12h14"/>',
+    private: '<path d="M3 11c3-4 15-4 18 0l-2 6h-4l-3-3-3 3H5z"/>',
+    history: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    bookmarks: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+    star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
+    downloads: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    sleep: '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>',
+    devtools: '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   };
   const menu = $('menu');
   let menuReturn = null;
@@ -635,7 +646,7 @@
   }
 
   // items: null (separator), {note}, {swatches, on, label, pick}, {icons, on, letter, pick},
-  // or {icon|dot, label, msg|run, danger}.
+  // or {icon|dot, label, msg|run, danger, hint}; `hint` is a shortcut shown on the right.
   function showMenu(items, x, y, from) {
     menuReturn = from || document.activeElement;
     menu.replaceChildren(...items.map((item) => {
@@ -695,6 +706,13 @@
         b.innerHTML = `<svg ${SVG_ATTRS} width="14" height="14">${MENU_ICONS[item.icon]}</svg>`; // constant markup
       }
       b.append(item.label);
+      if (item.hint) {
+        const h = document.createElement('span');
+        h.className = 'hint';
+        h.textContent = item.hint;
+        b.append(h);
+        b.setAttribute('aria-keyshortcuts', item.hint.replace(/ /g, '+'));
+      }
       b.addEventListener('click', () => {
         if (item.keepOpen) return item.run();
         hideMenu();
@@ -986,6 +1004,35 @@
   $('palette').addEventListener('click', () => send({ cmd: 'palette' }));
   $('new-tab').addEventListener('click', () => send({ cmd: 'new_tab' }));
   $('new-tab-top').addEventListener('click', () => send({ cmd: 'new_tab' }));
+  // Everything the shortcuts do, for those who do not know them (the hints
+  // teach them).
+  function mainMenu() {
+    const b = $('main-menu');
+    const s = state || {};
+    const items = [
+      { icon: 'new_tab', label: 'New tab', hint: 'Ctrl T', msg: { cmd: 'new_tab' } },
+      { icon: 'private', label: 'Private window', hint: 'Ctrl Shift N', msg: { cmd: 'new_private_window' } },
+      null,
+      { icon: 'history', label: 'History', hint: 'Ctrl H', msg: { cmd: 'library', view: 'history' } },
+      { icon: 'bookmarks', label: 'Bookmarks', hint: 'Ctrl Shift O', msg: { cmd: 'library', view: 'bookmarks' } },
+      { icon: 'downloads', label: 'Downloads', hint: 'Ctrl J', msg: { cmd: 'downloads' } },
+    ];
+    // null: the page cannot be bookmarked.
+    if (s.bookmarked != null) {
+      items.push({ icon: 'star', label: s.bookmarked ? 'Remove bookmark' : 'Bookmark this page', hint: 'Ctrl D', msg: { cmd: 'bookmark' } });
+    }
+    items.push(
+      null,
+      { icon: 'search', label: 'Search', hint: 'Ctrl K', msg: { cmd: 'palette' } },
+      { icon: 'sleep', label: 'Sleep other tabs', hint: 'Ctrl Shift S', msg: { cmd: 'sleep_others' } },
+    );
+    if (s.active != null) {
+      items.push({ icon: 'devtools', label: s.devtools ? 'Close developer tools' : 'Developer tools', hint: 'F12', msg: { cmd: 'dev_tools' } });
+    }
+    const r = b.getBoundingClientRect();
+    showMenu(items, r.left, r.bottom + 4, b);
+  }
+  $('main-menu').addEventListener('click', () => (menu.hidden ? mainMenu() : hideMenu()));
   $('sleep-others').addEventListener('click', () => send({ cmd: 'sleep_others' }));
 
   send({ cmd: 'ready' });

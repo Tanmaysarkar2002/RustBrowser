@@ -146,6 +146,29 @@ const state = (o = {}) => ({
   check('clear msg', last() === JSON.stringify({ cmd: 'clear_downloads' }));
   await p.evaluate((s) => rb.render(s), state({ downloads: [{ id: 2, name: 'a', site: '', started: 1, received: 1, total: 2, state: 'progress' }] }));
   check('no clear while only running', !(await p.locator('#dl-clear').isVisible()));
+  // The menu button: everything the shortcuts do, with the shortcut shown.
+  await p.evaluate((s) => rb.render(s), state({ bookmarked: false }));
+  await p.click('#main-menu');
+  const menuLabels = await p.locator('#menu button').allTextContents();
+  check('menu lists the library and windows', ['New tab', 'Private window', 'History', 'Bookmarks', 'Downloads', 'Bookmark this page', 'Developer tools']
+    .every((l) => menuLabels.some((t) => t.startsWith(l))));
+  check('menu shows shortcuts', (await p.locator('#menu button', { hasText: 'History' }).locator('.hint').textContent()) === 'Ctrl H');
+  check('menu focus on first item', await p.evaluate(() => document.activeElement.textContent.startsWith('New tab')));
+  await p.locator('#menu button', { hasText: 'History' }).click();
+  check('history msg', last() === JSON.stringify({ cmd: 'library', view: 'history' }));
+  check('menu closes after a choice', !(await p.locator('#menu').isVisible()));
+  await p.click('#main-menu');
+  await p.locator('#menu button', { hasText: 'Private window' }).click();
+  check('private window msg', last() === JSON.stringify({ cmd: 'new_private_window' }));
+  await p.evaluate((s) => rb.render(s), state({ bookmarked: null, active: null }));
+  await p.click('#main-menu');
+  const plain = await p.locator('#menu button').allTextContents();
+  check('no bookmark or devtools without a web page', !plain.some((t) => t.startsWith('Bookmark this') || t.startsWith('Developer')));
+  await p.keyboard.press('Escape');
+  check('Esc closes the menu', !(await p.locator('#menu').isVisible()));
+  await p.evaluate((s) => rb.render(s), state({ bookmarked: true }));
+  await p.click('#main-menu');
+  await p.screenshot({ path: process.env.SHOT || '/dev/null' }).catch(() => {});
   await b.close();
   if (failed) process.exitCode = 1;
 })();
