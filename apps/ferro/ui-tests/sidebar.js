@@ -146,7 +146,8 @@ const state = (o = {}) => ({
   check('clear msg', last() === JSON.stringify({ cmd: 'clear_downloads' }));
   await p.evaluate((s) => rb.render(s), state({ downloads: [{ id: 2, name: 'a', site: '', started: 1, received: 1, total: 2, state: 'progress' }] }));
   check('no clear while only running', !(await p.locator('#dl-clear').isVisible()));
-  check('logo, not the name, at the top', (await p.locator('.brand').innerText()).trim() === '' && (await p.locator('.brand .logo').getAttribute('aria-label')) === 'Ferro');
+  check('logo, not the name, at the top', (await p.locator('.brand').innerText()).trim() === '' && (await p.locator('.brand #main-menu .logo').count()) === 1);
+  check('no separate menu button', (await p.locator('.brand-row .icon-btn[aria-haspopup]').count()) === 0);
   // The menu button: everything the shortcuts do, with the shortcut shown.
   await p.evaluate((s) => rb.render(s), state({ bookmarked: false }));
   await p.click('#main-menu');
@@ -167,6 +168,9 @@ const state = (o = {}) => ({
   check('no bookmark or devtools without a web page', !plain.some((t) => t.startsWith('Bookmark this') || t.startsWith('Developer')));
   await p.keyboard.press('Escape');
   check('Esc closes the menu', !(await p.locator('#menu').isVisible()));
+  await p.click('#main-menu', { button: 'right' });
+  check('right-click on the logo opens the menu', await p.locator('#menu').isVisible() && (await p.locator('#menu button').first().textContent()).startsWith('New tab'));
+  await p.keyboard.press('Escape');
   await p.evaluate((s) => rb.render(s), state({ bookmarked: true }));
   await p.click('#main-menu');
   await p.screenshot({ path: process.env.SHOT || '/dev/null' }).catch(() => {});

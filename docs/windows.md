@@ -66,7 +66,7 @@ Tick each one, and note anything that looks different from Linux.
    - Ctrl+T new tab, Ctrl+W close, Ctrl+Tab switch, Ctrl+L address bar;
    - Ctrl+K command bar, Ctrl+J downloads, Ctrl+H history, Ctrl+D bookmark, Ctrl+Shift+O bookmarks;
    - Ctrl+Shift+N private window, F12 DevTools.
-   - the ⋯ button at the top of the sidebar opens a menu with the same commands; History in it opens the history page.
+   - clicking or right-clicking the logo at the top of the sidebar opens a menu with the same commands; History in it opens the history page.
 5. **Restart:**
    - quit with tabs open, typing in a form field on one of them;
    - start again: the tabs, the typed text, the history and the bookmarks come back.
