@@ -59,8 +59,10 @@ pub struct UiSettingsPage {
     /// History, bookmarks and page state are saved (encrypted) on this
     /// device; otherwise they last until Ferro closes.
     pub saved: bool,
-    /// Ad and tracker blocking is on (filter lists loaded).
-    pub shields: bool,
+    /// The ad-blocking switch.
+    pub ad_blocking: bool,
+    /// Where the ad-blocking filter lists stand.
+    pub lists: crate::filter_lists::ListStatus,
     pub version: String,
     pub chromium: String,
 }
@@ -424,6 +426,12 @@ pub enum UiCommand {
     SetSleepAfter {
         after: SleepAfter,
     },
+    /// Turn ad and tracker blocking on or off.
+    SetAdBlocking {
+        on: bool,
+    },
+    /// Fetch the filter lists now (after a failure).
+    RefreshFilterLists,
     /// Clear what is ticked, in this window's profile.
     ClearData {
         history: bool,
@@ -782,6 +790,14 @@ mod tests {
             UiCommand::ClearData { history: true, downloads: false, cookies: true, cache: false }
         );
         assert!(parse_command(r#"{"cmd":"set_search_engine","engine":"altavista"}"#).is_err());
+        assert_eq!(
+            parse_command(r#"{"cmd":"set_ad_blocking","on":false}"#).unwrap(),
+            UiCommand::SetAdBlocking { on: false }
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"refresh_filter_lists"}"#).unwrap(),
+            UiCommand::RefreshFilterLists
+        );
     }
 
     #[test]

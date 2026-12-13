@@ -17,7 +17,7 @@ const state = (o = {}) => ({
     { id: 'one_minute', name: 'After 1 minute' }, { id: 'five_minutes', name: 'After 5 minutes' },
     { id: 'never', name: 'Only when memory runs low' },
   ],
-  ask_where: false, saved: true, shields: true, version: '0.1.0', chromium: '158.0.8127.108',
+  ask_where: false, saved: true, ad_blocking: true, lists: { state: 'ready', updated: 1765584000 }, version: '0.1.0', chromium: '158.0.8127.108',
   ...o,
 });
 (async () => {
@@ -40,7 +40,8 @@ const state = (o = {}) => ({
   check('current engine selected', (await p.locator('#engine').inputValue()) === 'duckduckgo');
   check('open focuses the first setting', await p.evaluate(() => document.activeElement.id === 'engine'));
   check('sleep choice selected', (await p.locator('#sleep').inputValue()) === 'five_minutes');
-  check('shields on', (await p.locator('#shields').textContent()) === 'On');
+  check('ad blocking on', await p.locator('#ads').isChecked() && (await p.locator('#ads-help').textContent()).includes('EasyList'));
+  check('no retry when ready', !(await p.locator('#ads-retry').isVisible()));
   check('about shows versions', (await p.locator('#version').textContent()) === 'Ferro 0.1.0'
     && (await p.locator('#chromium').textContent()).includes('158.0.8127.108'));
   check('saved explained', (await p.locator('#saved-help').textContent()).includes('encrypted'));
@@ -78,9 +79,18 @@ const state = (o = {}) => ({
   await p.keyboard.press('Escape');
   check('Esc closes', last() === JSON.stringify({ cmd: 'settings_close' }));
 
-  await render(state({ shields: false }));
-  check('shields off explained', (await p.locator('#shields').textContent()) === 'Off'
-    && (await p.locator('#shields-help').textContent()).includes('filter-lists'));
+  await p.click('#ads');
+  check('ad blocking switch sends it', last() === JSON.stringify({ cmd: 'set_ad_blocking', on: false }));
+  await render(state({ ad_blocking: false }));
+  check('off explained', !(await p.locator('#ads').isChecked()) && (await p.locator('#ads-help').textContent()).startsWith('Off'));
+  await render(state({ lists: { state: 'fetching' } }));
+  check('fetching shown', (await p.locator('#ads-help').textContent()).includes('Getting'));
+  await render(state({ lists: { state: 'failed' } }));
+  check('failure offers a retry', await p.locator('#ads-retry').isVisible());
+  await p.click('#ads-retry');
+  check('retry sends it', last() === JSON.stringify({ cmd: 'refresh_filter_lists' }));
+  await render(state({ ad_blocking: false, lists: { state: 'failed' } }));
+  check('no retry while off', !(await p.locator('#ads-retry').isVisible()));
   await render(state({ saved: false }));
   check('not saved explained', (await p.locator('#saved-help').textContent()).includes('until Ferro closes'));
 

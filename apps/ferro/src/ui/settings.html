@@ -41,10 +41,7 @@
   .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .15s; }
   .switch:checked { background: var(--accent); }
   .switch:checked::after { transform: translateX(16px); }
-  .status { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 550; }
-  .status::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
-  .status.on { color: var(--ok); }
-  .status.on::before { background: var(--ok); }
+  .link { padding: 0; color: var(--accent-ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
   .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; padding: 4px 16px 6px; }
   .check { display: flex; align-items: flex-start; gap: 10px; padding: 8px 6px; border-radius: 8px; cursor: pointer; }
   .check:hover { background: #F8F7F5; }
@@ -112,10 +109,10 @@
     <div class="card" role="group" aria-labelledby="h-privacy">
       <div class="setting">
         <div class="text">
-          <div class="label">Ad and tracker blocking</div>
-          <div class="help" id="shields-help"></div>
+          <label class="label" for="ads">Block ads and trackers</label>
+          <div class="help"><span id="ads-help"></span> <button class="link" id="ads-retry" hidden>Try again</button></div>
         </div>
-        <span class="status" id="shields"></span>
+        <input type="checkbox" class="switch" id="ads" role="switch">
       </div>
       <div class="setting">
         <div class="text">
@@ -202,11 +199,10 @@
     options($('engine'), s.engines, s.search_engine);
     options($('sleep'), s.sleep_choices, s.sleep_after);
     $('ask').checked = !!s.ask_where;
-    $('shields').textContent = s.shields ? 'On' : 'Off';
-    $('shields').classList.toggle('on', !!s.shields);
-    $('shields-help').textContent = s.shields
-      ? 'Ads and trackers are blocked on every site. The shield in the toolbar counts what was blocked on the page.'
-      : 'No filter lists are loaded, so nothing is blocked. Start Ferro with --filter-lists (see the README).';
+    $('ads').checked = !!s.ad_blocking;
+    const lists = s.lists || { state: 'missing' };
+    $('ads-help').textContent = adsHelp(!!s.ad_blocking, lists);
+    $('ads-retry').hidden = !(s.ad_blocking && lists.state === 'failed');
     $('saved-help').textContent = s.private
       ? 'This is a private window: nothing from it is saved.'
       : s.saved
@@ -217,6 +213,21 @@
     $('version').textContent = 'Ferro ' + s.version;
     $('chromium').textContent = 'Chromium ' + s.chromium + ' · sandboxed';
     drawClear();
+  }
+
+  // What the ad-blocking switch is doing, in words.
+  function adsHelp(on, lists) {
+    if (!on) return 'Off: ads and trackers load on every site.';
+    switch (lists.state) {
+      case 'ready': {
+        const d = new Date(lists.updated * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+        return 'Blocked on every site with EasyList and EasyPrivacy, updated ' + d + '. The shield in the toolbar counts what was blocked on the page.';
+      }
+      case 'fetching': return 'Getting the EasyList and EasyPrivacy filter lists…';
+      case 'failed': return 'Could not get the filter lists, so nothing is blocked yet.';
+      case 'command_line': return 'Blocked on every site with the filter lists Ferro was started with.';
+      default: return 'The filter lists will be fetched when Ferro next starts.';
+    }
   }
 
   function done(text) {
@@ -246,6 +257,8 @@
   $('engine').addEventListener('change', () => send({ cmd: 'set_search_engine', engine: $('engine').value }));
   $('sleep').addEventListener('change', () => send({ cmd: 'set_sleep_after', after: $('sleep').value }));
   $('ask').addEventListener('change', () => send({ cmd: 'ask_where_to_save', on: $('ask').checked }));
+  $('ads').addEventListener('change', () => send({ cmd: 'set_ad_blocking', on: $('ads').checked }));
+  $('ads-retry').addEventListener('click', () => send({ cmd: 'refresh_filter_lists' }));
   for (const k of KINDS) $('c-' + k).addEventListener('change', () => { confirming = false; drawClear(); });
   $('clear').addEventListener('click', () => {
     if (!confirming) {

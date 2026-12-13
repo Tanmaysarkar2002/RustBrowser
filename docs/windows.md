@@ -54,7 +54,7 @@ The UI tests need Node.js and Playwright: `npm i -g playwright`, then `node apps
 
 Tick each one, and note anything that looks different from Linux.
 
-1. **It starts** with the sidebar, the toolbar and a page. In the console, there's a `shields` line and no errors about the sandbox.
+1. **It starts** with the sidebar, the toolbar and a page. In the console there are no errors about the sandbox; on the first run there's a `fetching filter lists` line, then `ad blocking rules loaded lists=2`.
    - The window, the taskbar and `ferro.exe` in Explorer show Ferro's logo (Fe on a glowing tile), not CEF's. Task Manager lists the process as **Ferro**.
 2. **The sandbox is on.**
    - In Task Manager, open **Details**. Right-click a column header and add **Integrity level**, and **AppContainer** if offered.
@@ -68,6 +68,7 @@ Tick each one, and note anything that looks different from Linux.
    - Ctrl+Shift+N private window, F12 DevTools.
    - clicking or right-clicking the logo at the top of the sidebar opens a menu with the same commands; History in it opens the history page.
    - Ctrl+, opens Settings. Choosing another search engine changes where an address-bar search goes, and **Clear data** with Cookies ticked signs you out of sites (it must not crash).
+   - Settings shows **Block ads and trackers** on, with the date the lists were updated. Open a news site: the shield in the toolbar counts blocked requests. Turn the switch off: the shield reads "off" and the site's ads load. Restart: the switch stays off.
 5. **Restart:**
    - quit with tabs open, typing in a form field on one of them;
    - start again: the tabs, the typed text, the history and the bookmarks come back.

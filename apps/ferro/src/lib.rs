@@ -13,6 +13,8 @@ mod corners;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod downloads;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+mod filter_lists;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod library;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod palette;

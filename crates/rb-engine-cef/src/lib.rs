@@ -20,6 +20,7 @@
 
 mod audio;
 pub mod downloads;
+pub mod fetch;
 mod history;
 pub mod permissions;
 mod requests;

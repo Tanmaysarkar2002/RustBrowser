@@ -19,6 +19,7 @@ use adblock::request::Request;
 use arc_swap::ArcSwap;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Resource types, matching the names filter lists use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,6 +65,11 @@ pub struct PrivacyEngine {
     engine: ArcSwap<Engine>,
     /// Hosts where the user turned shields off. Absent = shields on.
     disabled_hosts: ArcSwap<HashSet<String>>,
+    /// Blocking is on (the user's switch). Off, every request is allowed.
+    enabled: AtomicBool,
+    /// Filter lists have been loaded: an engine made with [`Self::empty`]
+    /// blocks nothing until [`Self::replace_engine`].
+    has_rules: AtomicBool,
 }
 
 impl std::fmt::Debug for PrivacyEngine {
@@ -87,7 +93,36 @@ impl PrivacyEngine {
         Self {
             engine: ArcSwap::from_pointee(engine),
             disabled_hosts: ArcSwap::default(),
+            enabled: AtomicBool::new(true),
+            has_rules: AtomicBool::new(true),
         }
+    }
+
+    /// An engine with no rules yet, for when the filter lists are still
+    /// being fetched: it blocks nothing until [`Self::replace_engine`].
+    pub fn empty() -> Self {
+        let this = Self::new(Engine::default());
+        this.has_rules.store(false, Ordering::Relaxed);
+        this
+    }
+
+    /// Turn blocking on or off everywhere.
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Relaxed);
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// Filter lists are loaded.
+    pub fn has_rules(&self) -> bool {
+        self.has_rules.load(Ordering::Relaxed)
+    }
+
+    /// Blocking is on and has rules to block with.
+    pub fn is_active(&self) -> bool {
+        self.is_enabled() && self.has_rules()
     }
 
     pub fn from_lists<'a>(lists: impl IntoIterator<Item = &'a str>) -> Self {
@@ -97,6 +132,7 @@ impl PrivacyEngine {
     /// Swap in a newly compiled engine. Requests in flight finish on the old one.
     pub fn replace_engine(&self, engine: Engine) {
         self.engine.store(Arc::new(engine));
+        self.has_rules.store(true, Ordering::Relaxed);
     }
 
     /// Turn shields off (or back on) for a host.
@@ -119,7 +155,7 @@ impl PrivacyEngine {
     /// Decide what to do with a request. `source_url` is the URL of the page
     /// (top-level document) that made it.
     pub fn decide(&self, url: &str, source_url: &str, ty: ResourceType) -> Decision {
-        if ty == ResourceType::Document {
+        if ty == ResourceType::Document || !self.is_enabled() {
             return Decision::Allow;
         }
         if rb_core::url::is_web(source_url) && !self.shields_enabled(rb_core::url::host(source_url))
@@ -253,6 +289,32 @@ mod tests {
                 "https://news.example/",
                 ResourceType::Script
             ),
+            Decision::Block
+        );
+    }
+
+    #[test]
+    fn global_switch_and_empty_engine() {
+        let e = engine();
+        let ad = "https://ads.example/banner.js";
+        let page = "https://news.example.org/";
+        assert_eq!(e.decide(ad, page, ResourceType::Script), Decision::Block);
+        e.set_enabled(false);
+        assert!(!e.is_active());
+        assert_eq!(e.decide(ad, page, ResourceType::Script), Decision::Allow);
+        e.set_enabled(true);
+        assert_eq!(e.decide(ad, page, ResourceType::Script), Decision::Block);
+
+        let empty = PrivacyEngine::empty();
+        assert!(empty.is_enabled() && !empty.has_rules() && !empty.is_active());
+        assert_eq!(
+            empty.decide(ad, page, ResourceType::Script),
+            Decision::Allow
+        );
+        empty.replace_engine(compile([RULES]));
+        assert!(empty.is_active());
+        assert_eq!(
+            empty.decide(ad, page, ResourceType::Script),
             Decision::Block
         );
     }

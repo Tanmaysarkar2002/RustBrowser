@@ -122,7 +122,6 @@ struct Shell {
     last_memory: Option<u64>,
     last_pressure: Pressure,
     system_memory: Option<u64>,
-    shields: bool,
     /// The UI page has loaded (it sent `ready`); before that, state is not pushed.
     ui_ready: bool,
     /// Last state JSON sent to the UI, to skip identical updates.
@@ -397,7 +396,11 @@ fn read_config(cmd_line: &CommandLine) -> Config {
         "chrome" => ContentStyle::Chrome,
         _ => ContentStyle::Alloy,
     };
-    let privacy = load_filter_lists(&switch(cmd_line, "filter-lists"));
+    // Lists given on the command line (tests, benchmarks), or an engine
+    // that waits for the fetched ones (`filter_lists`).
+    let lists_given = load_filter_lists(&switch(cmd_line, "filter-lists"));
+    let from_command_line = lists_given.is_some();
+    let privacy = lists_given.unwrap_or_else(|| Arc::new(PrivacyEngine::empty()));
     let scenario = Some(switch(cmd_line, "scenario")).filter(|s| !s.is_empty());
     let session =
         if scenario.is_some() || cmd_line.has_switch(Some(&CefString::from("no-session"))) != 0 {
@@ -417,6 +420,16 @@ fn read_config(cmd_line: &CommandLine) -> Config {
             .map(|dir| dir.join("settings.json")),
     );
     CefEngine::set_ask_where_to_save(prefs.ask_where_to_save);
+    // Scenarios measure with the lists they are given, never fetched ones.
+    crate::filter_lists::init(
+        session
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|dir| dir.join("filter-lists")),
+        privacy.clone(),
+        from_command_line,
+        from_command_line || (prefs.ad_blocking && scenario.is_none()),
+    );
     let page_state_key = match &session {
         Some(path) if cmd_line.has_switch(Some(&CefString::from("no-page-state"))) == 0 => {
             let keychain = rb_vault::OsKeychain::for_profile(&path.to_string_lossy());
@@ -460,7 +473,7 @@ fn read_config(cmd_line: &CommandLine) -> Config {
         page_state_key,
         home,
         style,
-        privacy,
+        privacy: Some(privacy),
         scenario,
         scenario_out,
         policy,
@@ -470,7 +483,6 @@ fn read_config(cmd_line: &CommandLine) -> Config {
 /// `--filter-lists=easylist.txt:easyprivacy.txt` (see scripts/fetch-filter-lists.sh).
 fn load_filter_lists(paths: &str) -> Option<Arc<PrivacyEngine>> {
     if paths.is_empty() {
-        warn!("shields off: no --filter-lists given");
         return None;
     }
     let mut texts = Vec::new();
@@ -1183,7 +1195,8 @@ impl Shell {
             ),
             ask_where: prefs.ask_where_to_save,
             saved: crate::library::with(|l| l.saved()),
-            shields: self.shields,
+            ad_blocking: prefs.ad_blocking,
+            lists: crate::filter_lists::status(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             chromium: format!(
                 "{}.{}.{}.{}",
@@ -1395,7 +1408,7 @@ impl Shell {
             can_forward,
             blocked: active.map_or(0, |id| self.browser.engine().blocked_count(id)),
             devtools: active_tab.is_some_and(|t| t.signals.devtools_attached),
-            shields: self.shields,
+            shields: crate::filter_lists::active(),
             memory: UiMemory {
                 bytes: self.last_memory,
                 system_bytes: self.system_memory,
@@ -1621,6 +1634,12 @@ impl Shell {
                 settings::update(|s| s.sleep_after = after);
                 self.follow_settings();
             }
+            UiCommand::SetAdBlocking { on } => {
+                settings::update(|s| s.ad_blocking = on);
+                crate::filter_lists::set_enabled(on);
+                info!(on, "ad blocking");
+            }
+            UiCommand::RefreshFilterLists => crate::filter_lists::refresh(true),
             UiCommand::ClearData {
                 history,
                 downloads,
@@ -2202,7 +2221,6 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         ..Default::default()
     }));
 
-    let shields = config.privacy.is_some();
     let shared = Shared::new(
         key,
         config.privacy,
@@ -2350,7 +2368,6 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         last_memory: None,
         last_pressure: Pressure::Normal,
         system_memory: rb_metrics::system_memory_total().ok(),
-        shields,
         ui_ready: false,
         ui_sent: String::new(),
         scenario: None,
@@ -2484,7 +2501,11 @@ wrap_browser_process_handler! {
 
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
+            // Restored tabs load at once: block from their first request.
+            crate::filter_lists::wait_for_saved();
             create_window(false);
+            // Fetch the ad-blocking lists if they are missing or old.
+            crate::filter_lists::refresh(false);
         }
     }
 }

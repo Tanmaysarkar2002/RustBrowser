@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Download EasyList and EasyPrivacy into ./filter-lists (git-ignored).
+# Download EasyList and EasyPrivacy into ./filter-lists (git-ignored), for the
+# benchmarks and tests. Ferro itself fetches its own copy into the profile.
 # The lists are maintained by the EasyList authors under GPLv3 / CC BY-SA 3.0;
 # we fetch them at build/run time instead of vendoring them.
 set -euo pipefail

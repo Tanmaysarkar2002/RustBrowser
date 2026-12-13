@@ -133,13 +133,26 @@ impl SleepAfter {
 }
 
 /// Everything on the Settings page that is kept.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Show the save dialog for each download.
     pub ask_where_to_save: bool,
     pub search_engine: SearchEngine,
     pub sleep_after: SleepAfter,
+    /// Block ads and trackers (on unless turned off).
+    pub ad_blocking: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            ask_where_to_save: false,
+            search_engine: SearchEngine::default(),
+            sleep_after: SleepAfter::default(),
+            ad_blocking: true,
+        }
+    }
 }
 
 impl Settings {
@@ -228,6 +241,7 @@ mod tests {
         let s = Settings::load(&path);
         assert!(s.ask_where_to_save);
         assert_eq!(s.search_engine, SearchEngine::DuckDuckGo);
+        assert!(s.ad_blocking, "ad blocking is on unless turned off");
 
         init(Some(path.clone()));
         update(|s| {

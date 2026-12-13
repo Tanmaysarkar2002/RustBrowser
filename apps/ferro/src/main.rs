@@ -9,7 +9,7 @@
 //! ferro [--urls https://a.example,https://b.example]   restores the last session, then opens these
 //!       [--session=PATH | --no-session]                session file (default: profile dir)
 //!       [--no-page-state]                              keep typed text, tab, download and browsing history, and bookmarks in memory only
-//!       [--filter-lists=easylist.txt:easyprivacy.txt]  shields
+//!       [--filter-lists=easylist.txt:easyprivacy.txt]  block with these lists instead of the fetched ones
 //!       [--freeze-after=S --discard-after=S --keep-warm=N]  planner overrides, for testing
 //!       [--content-style alloy|chrome]
 //! Ctrl+T new tab · Ctrl+W close · Ctrl+Tab / Ctrl+Shift+Tab switch · Ctrl+L address bar
@@ -18,7 +18,7 @@
 //! Ctrl+Shift+N private window: in-memory profile, nothing saved
 //! Ctrl+J downloads page: search, pause, resume, retry; the history is saved encrypted
 //! Ctrl+H history · Ctrl+Shift+O bookmarks · Ctrl+D bookmark this page (saved encrypted)
-//! Ctrl+, settings: search engine, tab sleep timing, downloads, clear browsing data
+//! Ctrl+, settings: search engine, tab sleep timing, downloads, ad blocking, clear browsing data
 //! The logo at the top of the sidebar opens a menu with all of these.
 //! Permission requests (camera, microphone, location...) are asked in the toolbar.
 //! ```

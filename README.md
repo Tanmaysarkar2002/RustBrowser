@@ -6,14 +6,14 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 >
 > - a live tab sidebar with pinned tabs and a right-click menu (pin, never sleep, close);
 > - a menu on the logo at the top of the sidebar (click or right-click it) for everything else (new tab, private window, history, bookmarks, downloads, DevTools, settings), with each command's shortcut shown beside it;
-> - a Settings page (Ctrl+, or the logo's menu): search engine, when background tabs go to sleep, asking where to save downloads, and clearing history, download history, cookies and the cache. Settings are preferences, not browsing data, so `settings.json` is plain JSON;
+> - a Settings page (Ctrl+, or the logo's menu): search engine, when background tabs go to sleep, asking where to save downloads, ad blocking, and clearing history, download history, cookies and the cache. Settings are preferences, not browsing data, so `settings.json` is plain JSON;
 > - its own logo, Fe (Ferro is Italian for iron), on its windows and, on Windows, on `ferro.exe` ([`apps/ferro/assets`](apps/ferro/assets));
 > - workspaces and colour-coded, collapsible tab groups, with drag and drop ([ADR 0007](docs/adr/0007-groups-and-workspaces.md));
 > - session restore: tabs, pins and workspaces come back after a restart or crash, loading lazily ([ADR 0006](docs/adr/0006-session-file.md));
 > - a URL bar, and a Ctrl+K command bar that searches open tabs, bookmarks and history, opens addresses and runs commands;
 > - browsing history (Ctrl+H) and bookmarks (Ctrl+D, Ctrl+Shift+O), saved encrypted. Chromium's own plaintext history files are turned off and deleted ([ADR 0012](docs/adr/0012-history-and-bookmarks.md));
 > - docked DevTools;
-> - ad blocking;
+> - ad and tracker blocking, on by default and switchable in Settings. Ferro fetches EasyList and EasyPrivacy anonymously from `raw.githubusercontent.com` into the profile's `filter-lists` folder, refreshes them every four days, and waits for the saved rules before restoring tabs, so no page loads unblocked. `--filter-lists` replaces the fetched lists (tests, benchmarks);
 > - downloads with safe, never-overwriting names, a downloads page (Ctrl+J) with search, pause, resume and retry, and an encrypted download history; camera, microphone and location prompts in the toolbar ([ADR 0011](docs/adr/0011-downloads-and-permissions.md));
 > - private windows (Ctrl+Shift+N): each has its own in-memory profile, and nothing in it is saved ([ADR 0010](docs/adr/0010-private-windows.md));
 > - tab freezing and discarding, where a discarded tab keeps its form fields, rich-text editors, scroll position ([ADR 0005](docs/adr/0005-page-snapshots.md)) and back/forward history ([ADR 0008](docs/adr/0008-saved-history.md)). These survive a restart, encrypted with a key kept in the OS keychain ([ADR 0009](docs/adr/0009-encrypted-page-state.md)).
@@ -63,9 +63,10 @@ cargo clippy --workspace --all-targets --features rb-engine-cef/dox,ferro/dox
 Run the shell (Linux, CEF downloaded by the build or via `CEF_PATH`):
 
 ```sh
-cargo run -p ferro -- --urls=https://example.com,https://en.wikipedia.org \
-  --filter-lists=filter-lists/easylist.txt:filter-lists/easyprivacy.txt
+cargo run -p ferro -- --urls=https://example.com,https://en.wikipedia.org
 ```
+
+Ad blocking fetches its lists on the first run. To use fixed lists instead (as the benchmarks do), add `--filter-lists=filter-lists/easylist.txt:filter-lists/easyprivacy.txt`.
 
 ## Documents
 
