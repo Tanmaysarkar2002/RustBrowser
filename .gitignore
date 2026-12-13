@@ -2,3 +2,4 @@
 /third_party/cef
 /filter-lists
 *.profraw
+/dist

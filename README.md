@@ -2,7 +2,7 @@
 
 A memory-efficient, privacy-first, developer-friendly desktop browser. It uses Chromium's engine through CEF, and a **Rust core** owns the browser layer: the tab lifecycle and memory policy, privacy filtering, sessions, process supervision, and DevTools integration.
 
-> **Status: Phase 1 spikes.** The Rust core builds and is tested. The CEF shell runs on Linux (sandboxed). It has:
+> **Status: Phase 1 spikes.** The Rust core builds and is tested. The CEF shell runs on Linux (sandboxed). The Windows port (sandboxed, through CEF's sandbox host) builds and awaits its first run: see [docs/windows.md](docs/windows.md) and [ADR 0013](docs/adr/0013-windows-sandbox-host.md). It has:
 >
 > - a live tab sidebar with pinned tabs and a right-click menu (pin, never sleep, close);
 > - workspaces and colour-coded, collapsible tab groups, with drag and drop ([ADR 0007](docs/adr/0007-groups-and-workspaces.md));
@@ -17,7 +17,7 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 >
 > Measured against Chrome 158 on the same session: 428 MB vs 1,136 MB after discarding background tabs, and rich-text editors survive the discard ([benchmark](docs/benchmarks/ferro-vs-chrome.md)).
 >
-> Windows/macOS packaging is next. See [S1](docs/spikes/S1-cef-shell.md) and [S2](docs/spikes/S2-lifecycle.md).
+> macOS packaging is next, after the first Windows run. See [S1](docs/spikes/S1-cef-shell.md) and [S2](docs/spikes/S2-lifecycle.md).
 
 ## UI concept
 
@@ -34,7 +34,7 @@ An original design in the spirit of Dia's calm, sidebar-first browsing, built ar
 | `rb-engine` | Engine-neutral `Engine` trait (commands in, events out) + a mock engine | no |
 | `rb-browser` | Coordinator: tab model + planner + engine, crash recovery | no |
 | `rb-privacy` | Ad/tracker blocking on Brave's `adblock` engine, hot-swappable lists, per-site shields | no |
-| `rb-metrics` | Process-tree PSS and Linux PSI memory pressure | no |
+| `rb-metrics` | Process-tree memory (Linux PSS, Windows private bytes) and memory pressure (Linux PSI, Windows available memory) | no |
 | `rb-sim` | Lifecycle simulator: compares policies over a scripted 50-tab session | no |
 | `rb-engine-cef` | `Engine` on CEF 158; network blocking hook; CDP freeze | **yes** |
 | `apps/ferro` | Spike S1 shell (Linux for now) | **yes** |

@@ -16,5 +16,6 @@ Each ADR records one decision, the alternatives considered, and its consequences
 | [0010](0010-private-windows.md) | Private windows | Accepted |
 | [0011](0011-downloads-and-permissions.md) | Downloads and permission prompts | Accepted |
 | [0012](0012-history-and-bookmarks.md) | Browsing history and bookmarks | Accepted |
+| [0013](0013-windows-sandbox-host.md) | Windows through CEF's sandbox host | Accepted (pending a first run on Windows) |
 
 Background and evidence: [Phase 1 feasibility study](../01-feasibility-study.md).

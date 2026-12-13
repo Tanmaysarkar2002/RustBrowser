@@ -3,10 +3,14 @@
 //! Parsers are pure functions over the OS's text formats so they can be
 //! tested anywhere; only the thin `sample_*` functions touch the system.
 //!
-//! Platform status: Linux implemented (`/proc/<pid>/smaps_rollup` for PSS,
-//! `/proc/pressure/memory` for PSI). macOS (`phys_footprint` via
-//! `task_info`) and Windows (private working set) are planned and will need a
-//! small, audited `unsafe` FFI module — the only other place ADR 0002 allows it.
+//! Platform status:
+//! - Linux: `/proc/<pid>/smaps_rollup` for PSS, `/proc/pressure/memory` for
+//!   PSI.
+//! - Windows: private bytes for each process of the tree (what Chrome's task
+//!   manager calls the memory footprint), and available physical memory for
+//!   pressure, with Chromium's own thresholds. A small `unsafe` FFI module,
+//!   the kind ADR 0002 allows here.
+//! - macOS (`phys_footprint` via `task_info`) is planned.
 
 use rb_core::Pressure;
 use std::io;
@@ -117,6 +121,48 @@ pub fn parse_psi_memory(text: &str, t: PsiThresholds) -> Option<Pressure> {
     })
 }
 
+/// `root` and every process descending from it, given (pid, parent pid)
+/// pairs. Root first. Parent ids can form cycles once ids are reused (on
+/// Windows a parent id is never updated when the parent exits), so each
+/// process is taken once.
+pub fn descendants_of(root: u32, parent_of: &[(u32, u32)]) -> Vec<u32> {
+    let mut tree = vec![root];
+    let mut i = 0;
+    while i < tree.len() {
+        let p = tree[i];
+        for &(child, parent) in parent_of {
+            if parent == p && !tree.contains(&child) {
+                tree.push(child);
+            }
+        }
+        i += 1;
+    }
+    tree
+}
+
+/// Memory pressure from available physical memory, with the thresholds of
+/// Chromium's Windows memory-pressure monitor: on machines with more than
+/// 3.5 GB, moderate below 1,000 MB available and critical below 400 MB;
+/// on smaller ones, 500 MB and 200 MB.
+pub fn pressure_from_available(total: u64, available: u64) -> Pressure {
+    const MB: u64 = 1024 * 1024;
+    let (moderate, critical) = if total > 3584 * MB {
+        (1000 * MB, 400 * MB)
+    } else {
+        (500 * MB, 200 * MB)
+    };
+    if available < critical {
+        Pressure::Critical
+    } else if available < moderate {
+        Pressure::Moderate
+    } else {
+        Pressure::Normal
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows;
+
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
@@ -147,14 +193,7 @@ mod linux {
                 }
             }
         }
-        let mut tree = vec![root];
-        let mut i = 0;
-        while i < tree.len() {
-            let p = tree[i];
-            tree.extend(parent_of.iter().filter(|(_, pp)| *pp == p).map(|(c, _)| *c));
-            i += 1;
-        }
-        Ok(tree)
+        Ok(descendants_of(root, &parent_of))
     }
 
     pub fn tree_cpu_ticks(root: u32) -> io::Result<u64> {
@@ -176,7 +215,9 @@ mod linux {
 pub fn sample_process(pid: u32) -> io::Result<ProcessMemory> {
     #[cfg(target_os = "linux")]
     return linux::sample_process(pid);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    return windows::sample_process(pid);
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     return Err(io::Error::new(
         io::ErrorKind::Unsupported,
         format!("memory sampling not yet implemented on this OS (pid {pid})"),
@@ -191,7 +232,12 @@ pub fn sample_tree(root: u32) -> io::Result<Vec<ProcessMemory>> {
         .into_iter()
         .filter_map(|pid| linux::sample_process(pid).ok())
         .collect());
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    return Ok(descendants_of(root, &windows::processes()?)
+        .into_iter()
+        .filter_map(|pid| windows::sample_process(pid).ok())
+        .collect());
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     return Err(io::Error::new(
         io::ErrorKind::Unsupported,
         format!("memory sampling not yet implemented on this OS (pid {root})"),
@@ -204,7 +250,12 @@ pub fn sample_tree(root: u32) -> io::Result<Vec<ProcessMemory>> {
 pub fn tree_cpu_seconds(root: u32) -> io::Result<f64> {
     #[cfg(target_os = "linux")]
     return Ok(linux::tree_cpu_ticks(root)? as f64 / USER_HZ as f64);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    return Ok(descendants_of(root, &windows::processes()?)
+        .into_iter()
+        .filter_map(|pid| windows::cpu_seconds(pid).ok())
+        .sum());
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     return Err(io::Error::new(
         io::ErrorKind::Unsupported,
         format!("CPU sampling not yet implemented on this OS (pid {root})"),
@@ -215,7 +266,13 @@ pub fn tree_cpu_seconds(root: u32) -> io::Result<f64> {
 pub fn sample_pressure(thresholds: PsiThresholds) -> io::Result<Pressure> {
     #[cfg(target_os = "linux")]
     return linux::sample_pressure(thresholds);
-    #[cfg(not(target_os = "linux"))]
+    // PSI thresholds do not apply: Windows has no stall measure.
+    #[cfg(target_os = "windows")]
+    return windows::memory_status().map(|(total, available)| {
+        let _ = thresholds;
+        pressure_from_available(total, available)
+    });
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     return Err(io::Error::new(
         io::ErrorKind::Unsupported,
         format!("pressure sampling not yet implemented ({thresholds:?})"),
@@ -229,12 +286,14 @@ pub fn parse_meminfo_total(text: &str) -> Option<u64> {
     Some(kb * 1024)
 }
 
-/// Physical memory installed (Linux: `MemTotal`).
+/// Physical memory installed (Linux: `MemTotal`; Windows: `ullTotalPhys`).
 pub fn system_memory_total() -> io::Result<u64> {
     #[cfg(target_os = "linux")]
     return parse_meminfo_total(&std::fs::read_to_string("/proc/meminfo")?)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no MemTotal in /proc/meminfo"));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    return windows::memory_status().map(|(total, _)| total);
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     return Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "system memory not yet implemented on this OS",
@@ -244,6 +303,42 @@ pub fn system_memory_total() -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descendants_follow_parents_and_survive_cycles() {
+        // 10 is the browser; 11 and 12 its children; 13 a grandchild.
+        // 20 and 21 point at each other (reused ids); 30 is unrelated.
+        let pairs = [(11, 10), (12, 10), (13, 12), (20, 21), (21, 20), (30, 1)];
+        assert_eq!(descendants_of(10, &pairs), vec![10, 11, 12, 13]);
+        assert_eq!(descendants_of(20, &pairs), vec![20, 21]);
+        // A process listed as its own parent (the idle process on Windows).
+        assert_eq!(descendants_of(0, &[(0, 0), (4, 0)]), vec![0, 4]);
+    }
+
+    #[test]
+    fn windows_pressure_thresholds() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        const MB: u64 = 1024 * 1024;
+        assert_eq!(pressure_from_available(16 * GB, 4 * GB), Pressure::Normal);
+        assert_eq!(
+            pressure_from_available(16 * GB, 900 * MB),
+            Pressure::Moderate
+        );
+        assert_eq!(
+            pressure_from_available(16 * GB, 300 * MB),
+            Pressure::Critical
+        );
+        // Small machines: lower thresholds.
+        assert_eq!(pressure_from_available(3 * GB, 900 * MB), Pressure::Normal);
+        assert_eq!(
+            pressure_from_available(3 * GB, 450 * MB),
+            Pressure::Moderate
+        );
+        assert_eq!(
+            pressure_from_available(3 * GB, 150 * MB),
+            Pressure::Critical
+        );
+    }
 
     #[test]
     fn meminfo_total() {

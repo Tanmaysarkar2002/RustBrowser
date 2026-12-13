@@ -21,36 +21,21 @@
 //! Permission requests (camera, microphone, location...) are asked in the toolbar.
 //! ```
 //!
-//! Platform status: Linux only for now. Windows needs the `bootstrap.exe`
-//! sandbox host and macOS needs helper app bundles; we will not run without
-//! the sandbox to get there sooner (study §8.8).
+//! Platform status: Linux, and Windows through CEF's sandbox host (see
+//! `lib.rs`). macOS needs helper app bundles; we will not run without the
+//! sandbox to get there sooner (study §8.8).
 
-#[cfg(target_os = "linux")]
-mod corners;
-#[cfg(target_os = "linux")]
-mod downloads;
-#[cfg(target_os = "linux")]
-mod library;
-#[cfg(target_os = "linux")]
-mod palette;
-#[cfg(target_os = "linux")]
-mod profile_prefs;
-#[cfg(target_os = "linux")]
-mod scenario;
-#[cfg(target_os = "linux")]
-mod shell;
-#[cfg(target_os = "linux")]
-mod ui;
-
+// On Windows the browser is `ferro.dll`, started by CEF's sandbox host (see
+// `lib.rs`); this binary is the Linux entry point.
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    shell::run()
+    std::process::ExitCode::from(u8::try_from(ferro::run(std::ptr::null_mut())).unwrap_or(1))
 }
 
 #[cfg(not(target_os = "linux"))]
 fn main() -> std::process::ExitCode {
     eprintln!(
-        "ferro: this spike runs on Linux only so far (sandboxed Windows/macOS packaging is next)."
+        "ferro: on Windows, run ferro.exe from the bundle (CEF's sandbox host, which loads ferro.dll); macOS is not supported yet."
     );
     std::process::ExitCode::FAILURE
 }

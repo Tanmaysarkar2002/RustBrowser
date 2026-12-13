@@ -1,0 +1,8 @@
+# CEF's C++ wrapper (built by cef-dll-sys) uses the static C runtime (/MT).
+# Link Rust the same way on Windows, so the two agree on one runtime instead
+# of mixing it with the DLL runtime (/MD) that Rust uses by default.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -16,7 +16,6 @@ use rb_privacy::PrivacyEngine;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
@@ -337,19 +336,23 @@ fn set_ask_where_to_save(on: bool) {
     });
 }
 
-pub fn run() -> ExitCode {
+/// Run Ferro, or the CEF subprocess this process was started as. Returns
+/// the exit code. `sandbox_info` comes from CEF's sandbox host on Windows
+/// (see `lib.rs`); it is null on Linux, where the sandbox is set up by
+/// Chromium's zygote.
+pub fn run(sandbox_info: *mut std::ffi::c_void) -> i32 {
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let args = args::Args::new();
     let Some(cmd_line) = args.as_cmd_line() else {
         eprintln!("ferro: could not parse the command line");
-        return ExitCode::FAILURE;
+        return 1;
     };
 
     // The same binary runs CEF's renderer, GPU and utility subprocesses.
     let is_browser_process = cmd_line.has_switch(Some(&CefString::from("type"))) == 0;
-    let code = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
+    let code = execute_process(Some(args.as_main_args()), None, sandbox_info.cast());
     if !is_browser_process {
-        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+        return code;
     }
 
     tracing_subscriber::fmt()
@@ -385,15 +388,15 @@ pub fn run() -> ExitCode {
         Some(args.as_main_args()),
         Some(&settings),
         Some(&mut app),
-        std::ptr::null_mut(),
+        sandbox_info.cast(),
     ) != 1
     {
         error!("CEF failed to initialize");
-        return ExitCode::FAILURE;
+        return 1;
     }
     run_message_loop();
     shutdown();
-    ExitCode::SUCCESS
+    0
 }
 
 fn switch(cmd_line: &CommandLine, name: &str) -> String {
@@ -498,14 +501,26 @@ fn load_filter_lists(paths: &str) -> Option<Arc<PrivacyEngine>> {
     Some(Arc::new(engine))
 }
 
+/// Where Ferro keeps its profile: `$XDG_DATA_HOME/ferro` (by default
+/// `~/.local/share/ferro`) on Linux, `%LOCALAPPDATA%\Ferro\User Data` on
+/// Windows, as Chrome does (local, not roaming: caches do not belong on a
+/// roaming profile).
 fn profile_dir() -> String {
-    let base = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| {
-        format!(
-            "{}/.local/share",
-            std::env::var("HOME").unwrap_or_else(|_| ".".into())
-        )
-    });
-    format!("{base}/ferro")
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+        format!("{base}\\Ferro\\User Data")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let base = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| {
+            format!(
+                "{}/.local/share",
+                std::env::var("HOME").unwrap_or_else(|_| ".".into())
+            )
+        });
+        format!("{base}/ferro")
+    }
 }
 
 /// `data:` URL for the static sidebar: percent-encode everything but unreserved characters.

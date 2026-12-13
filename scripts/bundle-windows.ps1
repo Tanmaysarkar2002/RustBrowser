@@ -1,0 +1,65 @@
+# Build Ferro for Windows and put it, with CEF, in one folder that runs.
+#
+# Run from "Developer PowerShell for VS 2022" at the repository root (it puts
+# MSVC, CMake and Ninja on PATH; see docs/windows.md):
+#
+#   .\scripts\bundle-windows.ps1            # debug build, logs to a console
+#   .\scripts\bundle-windows.ps1 -Release   # release build, no console
+#
+# Then run dist\ferro-windows\ferro.exe.
+#
+# Why this layout: the Chromium sandbox on Windows needs CEF's own host
+# process. ferro.exe is CEF's bootstrap.exe (or bootstrapc.exe, which keeps a
+# console for logs), renamed. It sets up the sandbox, then loads ferro.dll
+# (named after the executable) and calls its RunWinMain or RunConsoleMain
+# (apps/ferro/src/lib.rs). Every subprocess (renderer, GPU, utility) starts
+# the same way. Ferro never runs without the sandbox (study §8.8).
+
+param(
+    [switch]$Release,
+    # The console host. Default: on for debug builds, off for release.
+    [Nullable[bool]]$Console = $null,
+    [string]$Out = "dist\ferro-windows"
+)
+
+$ErrorActionPreference = "Stop"
+$buildProfile = if ($Release) { "release" } else { "debug" }
+if ($null -eq $Console) { $Console = -not $Release }
+
+# ferro as a DLL. Only this build asks for a cdylib, so Linux builds do not
+# link an unneeded shared library.
+$cargoArgs = @("rustc", "-p", "ferro", "--lib", "--crate-type", "cdylib")
+if ($Release) { $cargoArgs += "--release" }
+& cargo @cargoArgs
+if ($LASTEXITCODE -ne 0) { throw "cargo failed ($LASTEXITCODE)" }
+
+$target = Join-Path "target" $buildProfile
+if (-not (Test-Path (Join-Path $target "ferro.dll"))) { throw "no ferro.dll in $target" }
+# cef-dll-sys copies CEF's Release and Resources files next to the build.
+if (-not (Test-Path (Join-Path $target "libcef.dll"))) { throw "no CEF files in $target" }
+
+# Start clean, so files from an older CEF never linger.
+if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
+New-Item -ItemType Directory -Force $Out | Out-Null
+
+$cefFiles = @(
+    "libcef.dll", "chrome_elf.dll", "d3dcompiler_47.dll", "dxcompiler.dll",
+    "vk_swiftshader.dll", "vk_swiftshader_icd.json", "vulkan-1.dll",
+    "v8_context_snapshot.bin", "icudtl.dat",
+    "resources.pak", "chrome_100_percent.pak", "chrome_200_percent.pak"
+)
+foreach ($f in $cefFiles) {
+    $src = Join-Path $target $f
+    # Not every CEF build has every optional file (dxcompiler.dll is recent).
+    if (Test-Path $src) { Copy-Item $src $Out }
+}
+Copy-Item -Recurse (Join-Path $target "locales") $Out
+
+Copy-Item (Join-Path $target "ferro.dll") $Out
+$pdb = Join-Path $target "ferro.pdb"
+if (Test-Path $pdb) { Copy-Item $pdb $Out }
+
+$hostExe = if ($Console) { "bootstrapc.exe" } else { "bootstrap.exe" }
+Copy-Item (Join-Path $target $hostExe) (Join-Path $Out "ferro.exe")
+
+Write-Host "Ferro is in $Out (host: $hostExe). Run $Out\ferro.exe"
