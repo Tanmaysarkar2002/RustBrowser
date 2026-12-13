@@ -108,8 +108,6 @@ pub struct Shared {
     on_reply: fn(WindowKey),
     /// Requests blocked per tab since its last main-frame navigation.
     blocked: Mutex<HashMap<TabId, u32>>,
-    /// When we last closed a docked DevTools (see `CefEngine::close_devtools`).
-    devtools_closed_at: Mutex<Option<std::time::Instant>>,
     /// CDP calls whose reply the engine reads (by message id), with the reply
     /// once it arrives: (success, body).
     awaited: Mutex<HashMap<i32, Option<CdpReply>>>,
@@ -146,7 +144,6 @@ impl Shared {
             on_ui_message,
             on_reply,
             blocked: Mutex::new(HashMap::new()),
-            devtools_closed_at: Mutex::new(None),
             awaited: Mutex::new(HashMap::new()),
             restores: Mutex::new(HashMap::new()),
             ui_popups: Mutex::new(std::collections::VecDeque::new()),
@@ -218,9 +215,6 @@ impl ContentStyle {
 
 pub struct CefEngine {
     content: Panel,
-    /// Docked DevTools views, one per tab that has DevTools open (view id =
-    /// tab id); only the visible tab's is shown.
-    dock: Panel,
     visible_tab: Option<TabId>,
     views: HashMap<TabId, BrowserView>,
     shared: Arc<Shared>,
@@ -290,7 +284,6 @@ impl CefEngine {
     /// main profile.
     pub fn new(
         content: Panel,
-        dock: Panel,
         shared: Arc<Shared>,
         style: ContentStyle,
         private: bool,
@@ -304,10 +297,8 @@ impl CefEngine {
         } else {
             None
         };
-        dock.set_visible(0);
         Some(Self {
             content,
-            dock,
             visible_tab: None,
             views: HashMap::new(),
             shared,
@@ -354,6 +345,12 @@ impl CefEngine {
     /// Downloads still running in this window.
     pub fn running_downloads(&self) -> usize {
         requests::running_downloads(self.shared.window)
+    }
+
+    /// Have every window the engine makes (DevTools) decorated by `f`,
+    /// e.g. with the app's icon. Set once, at startup.
+    pub fn set_window_decorator(f: fn(&Window)) {
+        let _ = WINDOW_DECORATOR.set(f);
     }
 
     /// Show the save dialog for each new download, in every window.
@@ -685,20 +682,16 @@ impl CefEngine {
         // Ask every browser, not just until the first refusal: each must start closing.
         self.shared.shutting_down.store(true, Ordering::Release);
         let mut all = true;
-        let parked = self
-            .discarding
-            .iter()
-            .filter_map(|(tab, d)| Some((tab, d.view.as_ref()?)));
-        for (tab, host) in self
+        let parked = self.discarding.values().filter_map(|d| d.view.as_ref());
+        for host in self
             .views
-            .iter()
+            .values()
             .chain(parked)
-            .filter_map(|(tab, bv)| Some((*tab, bv.browser()?.host()?)))
+            .filter_map(|bv| bv.browser()?.host())
         {
-            // A docked DevTools browser keeps the window alive: close it first.
+            // Close the tab's DevTools window with it.
             if host.has_dev_tools() != 0 {
                 host.close_dev_tools();
-                self.undock_devtools(tab);
                 all = false;
             }
             all &= host.try_close_browser() != 0;
@@ -792,12 +785,19 @@ impl CefEngine {
         Ok(())
     }
 
-    /// Open DevTools for `tab`, docked beside the page, or close it if open.
+    /// Open DevTools for `tab` in a window of its own, or close it if open.
     /// Returns whether DevTools is open afterwards.
+    ///
+    /// Not docked beside the page: CEF 158 only makes Chrome-style DevTools,
+    /// and a Chrome-style browser takes the window it sits in for its own.
+    /// Docked, closing it asks Ferro's window to close, and what is left of
+    /// it can neither be taken out of the window (the next window switch
+    /// crashes in `BrowserView::FrameColorsChanged`) nor left in (closing
+    /// the window then crashes in `~BrowserView`, and each one kept ~8 MB).
     pub fn toggle_devtools(&mut self, tab: TabId) -> Result<bool, EngineError> {
         let host = self.host(tab)?;
         if host.has_dev_tools() != 0 {
-            self.close_devtools(tab, &host);
+            host.close_dev_tools();
             return Ok(false);
         }
         let mut client = DevToolsClient::new(tab, self.shared.clone());
@@ -806,7 +806,7 @@ impl CefEngine {
             runtime_style: RuntimeStyle::CHROME,
             ..Default::default()
         };
-        // Docking happens in ContentViewDelegate::on_popup_browser_view_created.
+        // Its window is made in ContentViewDelegate::on_popup_browser_view_created.
         host.show_dev_tools(
             Some(&info),
             Some(&mut client),
@@ -816,51 +816,9 @@ impl CefEngine {
         Ok(true)
     }
 
-    fn close_devtools(&mut self, tab: TabId, host: &BrowserHost) {
-        // CEF 158 does not call do_close for a docked (Chrome-style) DevTools.
-        // It sends a close request to the window that hosts it instead. The
-        // shell refuses window closes that arrive right after this (see
-        // `devtools_closed_recently`), and the engine undocks the view and
-        // reports the close itself. The view stays in the dock, hidden and
-        // marked stale, until the window closes: removed from its widget,
-        // Chromium's BrowserView behind it still gets the window's
-        // activation changes and dereferences its null widget
-        // (`BrowserView::FrameColorsChanged`), crashing the browser on the
-        // next window switch.
-        // ponytail: one hidden view per DevTools session for the window's
-        // life; remove it once its BrowserView is destroyed if that matters.
-        *self
-            .shared
-            .devtools_closed_at
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-        host.close_dev_tools();
-        self.undock_devtools(tab);
-        self.shared
-            .push(EngineEvent::DevToolsChanged { tab, open: false });
-    }
-
-    fn undock_devtools(&self, tab: TabId) {
-        for i in 0..i32::try_from(self.dock.child_view_count()).unwrap_or(0) {
-            if let Some(view) = self.dock.child_view_at(i) {
-                if view.id() == devtools_view_id(tab) {
-                    view.set_id(STALE_DEVTOOLS_VIEW_ID);
-                }
-            }
-        }
-        self.sync_dock();
-    }
-
-    /// Where the tab content (the page, without docked DevTools) is, in
-    /// screen coordinates.
+    /// Where the tab content is, in screen coordinates.
     pub fn content_rect_in_screen(&self) -> Rect {
         View::from(&self.content).bounds_in_screen()
-    }
-
-    /// Where docked DevTools are, in screen coordinates; `None` when hidden.
-    pub fn dock_rect_in_screen(&self) -> Option<Rect> {
-        let dock = View::from(&self.dock);
-        (dock.is_visible() != 0).then(|| dock.bounds_in_screen())
     }
 
     /// Ask for a JPEG of what `tab` shows. Returns an id for `take_screenshot`.
@@ -906,35 +864,10 @@ impl CefEngine {
         self.shared.awaited().remove(&id);
     }
 
-    /// True for a short while after Ferro closed a docked DevTools: a window
-    /// close request then comes from CEF, not from the user.
-    pub fn devtools_closed_recently(&self) -> bool {
-        self.shared
-            .devtools_closed_at
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500))
-    }
-
-    /// Show only the visible tab's DevTools; hide the dock when it has none.
-    fn sync_dock(&self) {
-        let wanted = self.visible_tab.map(devtools_view_id);
-        let mut any = false;
-        for i in 0..i32::try_from(self.dock.child_view_count()).unwrap_or(0) {
-            if let Some(view) = self.dock.child_view_at(i) {
-                let show = Some(view.id()) == wanted;
-                view.set_visible(i32::from(show));
-                any |= show;
-            }
-        }
-        self.dock.set_visible(i32::from(any));
-        relayout_parent(&self.dock);
-    }
-
     fn remove_view(&mut self, tab: TabId) -> Result<(), EngineError> {
         if let Ok(host) = self.host(tab) {
             if host.has_dev_tools() != 0 {
-                self.close_devtools(tab, &host);
+                host.close_dev_tools();
             }
         }
         let job = self.discarding.remove(&tab);
@@ -1038,8 +971,7 @@ impl Engine for CefEngine {
                     return self.execute(Command::SetVisible { tab, visible });
                 }
                 let mut client = TabClient::new(tab, self.shared.clone());
-                let mut delegate =
-                    ContentViewDelegate::new(self.style.runtime_style(), tab, self.dock.clone());
+                let mut delegate = ContentViewDelegate::new(self.style.runtime_style(), tab);
                 // A reference-counted handle: the clone is the same profile.
                 let mut request_context = self.request_context.clone();
                 let bv = browser_view_create(
@@ -1075,7 +1007,6 @@ impl Engine for CefEngine {
                 } else if self.visible_tab == Some(tab) {
                     self.visible_tab = None;
                 }
-                self.sync_dock();
             }
             Command::Freeze { tab } => {
                 // Collect garbage while the page can still run, then freeze.
@@ -1133,9 +1064,6 @@ impl Engine for CefEngine {
         }
         self.reap_closing(&events);
         for event in &events {
-            if let EngineEvent::DevToolsChanged { tab, open: false } = event {
-                self.undock_devtools(*tab);
-            }
             if let EngineEvent::ViewCreated { tab } = event {
                 // Audible detection (see audio.rs), and the edit watcher for
                 // snapshots (see snapshot.rs; it needs the Page domain). They
@@ -1245,7 +1173,6 @@ wrap_browser_view_delegate! {
     struct ContentViewDelegate {
         runtime_style: RuntimeStyle,
         tab: TabId,
-        dock: Panel,
     }
 
     impl ViewDelegate {}
@@ -1265,8 +1192,9 @@ wrap_browser_view_delegate! {
             (is_devtools != 0).then(DevToolsViewDelegate::new)
         }
 
-        // Dock DevTools beside the page instead of opening a window. Other
-        // popups keep CEF's default (their own window) for now.
+        // DevTools gets a window of its own (see `CefEngine::toggle_devtools`),
+        // made here so it carries Ferro's icon. Other popups keep CEF's
+        // default (their own window) for now.
         fn on_popup_browser_view_created(
             &self,
             _browser_view: Option<&mut BrowserView>,
@@ -1274,42 +1202,57 @@ wrap_browser_view_delegate! {
             is_devtools: i32,
         ) -> i32 {
             let (true, Some(popup)) = (is_devtools != 0, popup_browser_view) else { return 0 };
-            let mut view = View::from(&*popup);
-            view.set_id(devtools_view_id(self.tab));
-            self.dock.add_child_view(Some(&mut view));
-            // DevTools is only opened for the visible tab.
-            self.dock.set_visible(1);
-            relayout_parent(&self.dock);
+            let mut delegate = DevToolsWindow::new(popup.clone());
+            window_create_top_level(Some(&mut delegate));
             1
         }
     }
 }
 
-const DEVTOOLS_WIDTH: i32 = 560;
+/// Called with each window the engine makes (DevTools), to give it the
+/// app's icon.
+static WINDOW_DECORATOR: std::sync::OnceLock<fn(&Window)> = std::sync::OnceLock::new();
 
-/// View id of a tab's docked DevTools (tab ids are small sequential numbers).
-fn devtools_view_id(tab: TabId) -> i32 {
-    i32::try_from(tab.0).unwrap_or(i32::MAX)
-}
+wrap_window_delegate! {
+    struct DevToolsWindow {
+        view: BrowserView,
+    }
 
-/// Id of a docked DevTools view whose browser is closing.
-const STALE_DEVTOOLS_VIEW_ID: i32 = i32::MIN;
+    impl ViewDelegate {
+        fn preferred_size(&self, _view: Option<&mut View>) -> Size {
+            Size { width: 1100, height: 760 }
+        }
+    }
 
-fn relayout_parent(view: &Panel) {
-    match View::from(view).parent_view().and_then(|p| p.as_panel()) {
-        Some(parent) => parent.layout(),
-        None => view.layout(),
+    impl PanelDelegate {}
+
+    impl WindowDelegate {
+        fn on_window_created(&self, window: Option<&mut Window>) {
+            let Some(window) = window else { return };
+            if let Some(decorate) = WINDOW_DECORATOR.get() {
+                decorate(window);
+            }
+            window.set_title(Some(&CefString::from("DevTools")));
+            window.set_to_fill_layout();
+            window.add_child_view(Some(&mut View::from(&self.view)));
+            window.show();
+            View::from(&self.view).request_focus();
+        }
+
+        // What CEF does for a window holding one browser: close it first.
+        fn can_close(&self, _window: Option<&mut Window>) -> i32 {
+            self.view
+                .browser()
+                .and_then(|b| b.host())
+                .map_or(1, |h| h.try_close_browser())
+        }
     }
 }
 
 wrap_browser_view_delegate! {
     struct DevToolsViewDelegate {}
 
-    impl ViewDelegate {
-        fn preferred_size(&self, _view: Option<&mut View>) -> Size {
-            Size { width: DEVTOOLS_WIDTH, height: 400 }
-        }
-    }
+    impl ViewDelegate {}
 
     impl BrowserViewDelegate {
         fn browser_runtime_style(&self) -> RuntimeStyle {
@@ -1346,12 +1289,9 @@ wrap_life_span_handler! {
             self.shared.push(EngineEvent::DevToolsChanged { tab: self.tab, open: true });
         }
 
-        // Same rule as tabs: never forward a close to the window, except
-        // during shutdown. CEF 158 skips this for Chrome-style DevTools (see
-        // `CefEngine::close_devtools`); it stays for any path that calls it.
-        fn do_close(&self, _browser: Option<&mut Browser>) -> i32 {
+        // DevTools has a window of its own: let the close go on to it.
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
             self.shared.push(EngineEvent::DevToolsChanged { tab: self.tab, open: false });
-            i32::from(!self.shared.shutting_down.load(Ordering::Acquire))
         }
     }
 }

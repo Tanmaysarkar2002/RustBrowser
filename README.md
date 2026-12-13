@@ -13,7 +13,7 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 > - a new-tab page: a search box (with the engine chosen in Settings), the sites you visit most and your newest bookmarks. It is one of Ferro's own pages laid over the blank tab, so it makes no network request and your history never reaches web content. A private window shows no history there;
 > - a URL bar, and a Ctrl+K command bar that searches open tabs, bookmarks and history, opens addresses and runs commands;
 > - browsing history (Ctrl+H) and bookmarks (Ctrl+D, Ctrl+Shift+O), saved encrypted. Chromium's own plaintext history files are turned off and deleted ([ADR 0012](docs/adr/0012-history-and-bookmarks.md));
-> - docked DevTools;
+> - Chromium DevTools (F12), in a window of its own. CEF 158 only makes Chrome-style DevTools, which cannot be docked in Ferro's window safely: closing a docked one crashed the browser on the next window switch and kept memory;
 > - ad and tracker blocking, on by default and switchable in Settings. Ferro fetches EasyList and EasyPrivacy anonymously from `raw.githubusercontent.com` into the profile's `filter-lists` folder, refreshes them every four days, and waits for the saved rules before restoring tabs, so no page loads unblocked. `--filter-lists` replaces the fetched lists (tests, benchmarks);
 > - downloads with safe, never-overwriting names, a downloads page (Ctrl+J) with search, pause, resume and retry, and an encrypted download history; camera, microphone and location prompts in the toolbar ([ADR 0011](docs/adr/0011-downloads-and-permissions.md));
 > - private windows (Ctrl+Shift+N): each has its own in-memory profile, and nothing in it is saved ([ADR 0010](docs/adr/0010-private-windows.md));

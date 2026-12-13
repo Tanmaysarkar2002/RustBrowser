@@ -164,8 +164,7 @@ struct Shell {
     /// The window was asked to close with downloads running: the toolbar
     /// asks first. Holds how many were running.
     close_warning: Cell<Option<usize>>,
-    /// Masks that round the cards' corners, in `Corner::ALL` order: four for
-    /// the page, then four for docked DevTools.
+    /// Masks that round the page card's corners, in `Corner::ALL` order.
     corners: Vec<OverlayController>,
 }
 
@@ -432,6 +431,7 @@ fn read_config(cmd_line: &CommandLine) -> Config {
             .map(|dir| dir.join("settings.json")),
     );
     CefEngine::set_ask_where_to_save(prefs.ask_where_to_save);
+    CefEngine::set_window_decorator(crate::brand::set_window_icons);
     // Scenarios measure with the lists they are given, never fetched ones.
     crate::filter_lists::init(
         session
@@ -815,23 +815,12 @@ impl Shell {
         }
     }
 
-    /// Move the corner masks onto the cards' corners.
+    /// Move the corner masks onto the page card's corners.
     fn place_corners(&self) {
-        let page = Some(self.page_rect());
-        let dock = self
-            .browser
-            .engine()
-            .dock_rect_in_screen()
-            .map(|r| self.screen_to_window(r));
-        let cards = [page, dock];
-        let masks = self.corners.chunks(Corner::ALL.len());
-        for (card, overlays) in cards.into_iter().zip(masks) {
-            place_card_corners(overlays, card);
-        }
+        place_card_corners(&self.corners, Some(self.page_rect()));
     }
 
-    /// Where the command bar goes: centred over the page (not over docked
-    /// DevTools), near its top.
+    /// Where the command bar goes: centred over the page, near its top.
     fn palette_rect(&self, height: i32) -> Rect {
         let page = self.page_rect();
         let width = PALETTE_WIDTH.min(page.width - 32).max(240);
@@ -844,7 +833,7 @@ impl Shell {
         }
     }
 
-    /// The tab content (without docked DevTools), in window coordinates.
+    /// The tab content, in window coordinates.
     fn page_rect(&self) -> Rect {
         self.screen_to_window(self.browser.engine().content_rect_in_screen())
     }
@@ -2231,8 +2220,7 @@ fn create_corners(window: &Window, ground: u32) -> Vec<OverlayController> {
     };
     let rgb = ground & 0x00FF_FFFF;
     let mut overlays = Vec::new();
-    // Four for the page card, four for the DevTools card.
-    for corner in Corner::ALL.into_iter().chain(Corner::ALL) {
+    for corner in Corner::ALL {
         let Some(mask) = solid_panel(0, size.clone(), None) else {
             continue;
         };
@@ -2289,7 +2277,7 @@ thread_local! {
     static CORNERS_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The page's bounds changed (window resized, DevTools docked or closed):
+/// The page's bounds changed (window resized):
 /// move the corner masks once the layout has settled.
 fn on_page_layout() {
     if !CORNERS_PENDING.with(|p| p.replace(true)) {
@@ -2375,8 +2363,7 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
     let mut toolbar_view = View::from(&toolbar_slot);
     column.add_child_view(Some(&mut toolbar_view));
 
-    // Body: the tab content, and the DevTools dock on its right.
-    // The page and the dock are cards on the window background.
+    // Body: the tab content, a card on the window background.
     let Some(body) = solid_panel(ground, Size::default(), None) else {
         error!("could not create the body panel");
         return;
@@ -2396,21 +2383,15 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
     let mut body_view = View::from(&body);
     column.add_child_view(Some(&mut body_view));
 
-    let content = solid_panel(0xFFFF_FFFF, Size::default(), Some(on_page_layout));
-    let dock = solid_panel(0xFFFF_FFFF, Size::default(), Some(on_page_layout));
-    let (Some(content), Some(dock)) = (content, dock) else {
-        error!("could not create the content panels");
+    let Some(content) = solid_panel(0xFFFF_FFFF, Size::default(), Some(on_page_layout)) else {
+        error!("could not create the content panel");
         return;
     };
     content.set_to_fill_layout();
-    dock.set_to_fill_layout();
     let mut content_view = View::from(&content);
-    let mut dock_view = View::from(&dock);
     body.add_child_view(Some(&mut content_view));
-    body.add_child_view(Some(&mut dock_view));
     if let Some(layout) = body_layout {
         layout.set_flex_for_view(Some(&mut content_view), 1);
-        layout.set_flex_for_view(Some(&mut dock_view), 0);
     }
 
     if let Some(layout) = layout {
@@ -2456,7 +2437,7 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         .zip(config.page_state_key.clone())
         .map(|(dir, key)| (dir.join("downloads.bin"), key));
     let downloads = DownloadStore::load(history_file);
-    let Some(engine) = CefEngine::new(content, dock, shared, config.style, private) else {
+    let Some(engine) = CefEngine::new(content, shared, config.style, private) else {
         // Never fall back to the main profile for a private window.
         error!("could not create an in-memory profile; not opening the private window");
         window.close();
@@ -2650,10 +2631,6 @@ wrap_window_delegate! {
                 let Ok(shells) = cell.try_borrow() else { return 0 };
                 // No shell: the window never finished building.
                 let Some(app) = shells.iter().find(|s| s.key == self.key) else { return 1 };
-                if !app.closing.get() && app.browser.engine().devtools_closed_recently() {
-                    debug!("refusing the window close that follows closing DevTools");
-                    return 0;
-                }
                 if !app.closing.get() && !app.quit_asked.get() {
                     // Ask before cancelling running downloads.
                     let running = app.browser.engine().running_downloads();

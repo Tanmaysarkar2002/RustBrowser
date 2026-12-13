@@ -1,9 +1,10 @@
 //! Ferro — spike S1 shell.
 //!
 //! One CEF Views window: the sidebar (tabs, pinned tabs, memory) on the left,
-//! the toolbar (navigation, address bar) on top, and the tab content with
-//! docked DevTools below it. The Rust core (`rb-browser`) owns the tabs, the
-//! lifecycle planner runs every 30 s, and memory is sampled from the OS.
+//! the toolbar (navigation, address bar) on top, and the tab content below
+//! it; DevTools (F12) opens in a window of its own. The Rust core
+//! (`rb-browser`) owns the tabs, the lifecycle planner runs every 30 s, and
+//! memory is sampled from the OS.
 //!
 //! ```text
 //! ferro [--urls https://a.example,https://b.example]   restores the last session, then opens these
