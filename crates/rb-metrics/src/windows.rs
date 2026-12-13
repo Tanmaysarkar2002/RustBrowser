@@ -137,8 +137,15 @@ mod tests {
         let me = std::process::id();
         let list = processes().unwrap();
         assert!(list.iter().any(|&(pid, _)| pid == me), "own pid listed");
+        // A bare test process can have under 1 MB private: commit 4 MB so the
+        // counters have something to see.
+        let held = std::hint::black_box(vec![1u8; 4 * 1024 * 1024]);
         let m = sample_process(me).unwrap();
-        assert!(m.private > 1024 * 1024 && m.rss > 1024 * 1024, "{m:?}");
+        assert!(
+            m.private > 4 * 1024 * 1024 && m.rss > 4 * 1024 * 1024,
+            "{m:?}"
+        );
+        drop(held);
         assert_eq!(m.pss, m.private);
         // Burn a little CPU so the count moves.
         let mut x = 0u64;

@@ -41,6 +41,13 @@ if (-not (Test-Path (Join-Path $target "libcef.dll"))) { throw "no CEF files in 
 # Start clean, so files from an older CEF never linger.
 if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
 New-Item -ItemType Directory -Force $Out | Out-Null
+# Chromium runs some utilities in an AppContainer (LPAC), which must be able
+# to read and run ferro.exe, or it logs "Sandbox cannot access executable".
+# An installer under Program Files gets this from the folder; a checkout
+# elsewhere does not. Granted here so the copied files inherit it.
+# S-1-15-2-1: ALL APPLICATION PACKAGES; S-1-15-2-2: ALL RESTRICTED APPLICATION PACKAGES.
+& icacls $Out /grant "*S-1-15-2-1:(OI)(CI)(RX)" "*S-1-15-2-2:(OI)(CI)(RX)" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "icacls failed ($LASTEXITCODE)" }
 
 $cefFiles = @(
     "libcef.dll", "chrome_elf.dll", "d3dcompiler_47.dll", "dxcompiler.dll",
