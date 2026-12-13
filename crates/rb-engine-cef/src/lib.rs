@@ -82,6 +82,36 @@ pub enum Shortcut {
     Bookmarks,
     /// Open or close the Settings page (Ctrl+,).
     Settings,
+    /// Find in the page (Ctrl+F); the next or previous match (F3, Ctrl+G,
+    /// with Shift for previous).
+    Find,
+    FindNext,
+    FindPrevious,
+    /// Zoom the page in, out, or back to 100% (Ctrl+=, Ctrl+-, Ctrl+0).
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    /// Reopen the last closed tab (Ctrl+Shift+T).
+    ReopenTab,
+    /// Print the page (Ctrl+P).
+    Print,
+}
+
+/// A zoom step for [`CefEngine::zoom`]: Chromium's own levels (… 90%, 100%,
+/// 110%, 125% …).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zoom {
+    In,
+    Out,
+    Reset,
+}
+
+/// Matches of the last search in a page: how many, and which is selected
+/// (counted from 1; 0 while there are none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FindResult {
+    pub count: u32,
+    pub active: u32,
 }
 
 /// Which window a `Shared` belongs to; passed to its callbacks.
@@ -108,6 +138,8 @@ pub struct Shared {
     on_reply: fn(WindowKey),
     /// Requests blocked per tab since its last main-frame navigation.
     blocked: Mutex<HashMap<TabId, u32>>,
+    /// The latest find-in-page result per tab.
+    found: Mutex<HashMap<TabId, FindResult>>,
     /// CDP calls whose reply the engine reads (by message id), with the reply
     /// once it arrives: (success, body).
     awaited: Mutex<HashMap<i32, Option<CdpReply>>>,
@@ -144,6 +176,7 @@ impl Shared {
             on_ui_message,
             on_reply,
             blocked: Mutex::new(HashMap::new()),
+            found: Mutex::new(HashMap::new()),
             awaited: Mutex::new(HashMap::new()),
             restores: Mutex::new(HashMap::new()),
             ui_popups: Mutex::new(std::collections::VecDeque::new()),
@@ -534,6 +567,76 @@ impl CefEngine {
             }
             None => saved.map(|s| s.clone().into_lists()),
         }
+    }
+
+    /// Find `text` in the tab's page: from the start of a new search, or the
+    /// next (`forward`) or previous match of the same one (`next`). Results
+    /// arrive in [`Self::find_result`]. Empty text stops finding.
+    pub fn find(
+        &self,
+        tab: TabId,
+        text: &str,
+        forward: bool,
+        next: bool,
+    ) -> Result<(), EngineError> {
+        let host = self.host(tab)?;
+        if text.is_empty() {
+            self.stop_finding(tab);
+            return Ok(());
+        }
+        let text = CefString::from(text);
+        host.find(Some(&text), i32::from(forward), 0, i32::from(next));
+        if !next {
+            // A new search only counts the matches; select the first, as
+            // other browsers do, so the page scrolls to it.
+            host.find(Some(&text), i32::from(forward), 0, 1);
+        }
+        Ok(())
+    }
+
+    /// Stop finding in the tab, keeping the current match selected.
+    pub fn stop_finding(&self, tab: TabId) {
+        if let Ok(host) = self.host(tab) {
+            host.stop_finding(0);
+        }
+        self.shared
+            .found
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tab);
+    }
+
+    pub fn find_result(&self, tab: TabId) -> Option<FindResult> {
+        self.shared
+            .found
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tab)
+            .copied()
+    }
+
+    /// Zoom the tab's page. Chromium keeps the level for the site while the
+    /// browser runs.
+    pub fn zoom(&self, tab: TabId, step: Zoom) -> Result<(), EngineError> {
+        let command = match step {
+            Zoom::In => ZoomCommand::IN,
+            Zoom::Out => ZoomCommand::OUT,
+            Zoom::Reset => ZoomCommand::RESET,
+        };
+        self.host(tab)?.zoom(command);
+        Ok(())
+    }
+
+    /// The tab's zoom in percent (100 when it has no page).
+    pub fn zoom_percent(&self, tab: TabId) -> u32 {
+        self.host(tab)
+            .map_or(100, |h| zoom_level_percent(h.zoom_level()))
+    }
+
+    /// Print the tab's page (the system's print dialog).
+    pub fn print(&self, tab: TabId) -> Result<(), EngineError> {
+        self.host(tab)?.print();
+        Ok(())
     }
 
     /// Back and forward lists from a restored session, for a tab whose view
@@ -1323,6 +1426,10 @@ wrap_client! {
             Some(TabLoad::new(self.tab, self.shared.clone()))
         }
 
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(TabFind::new(self.tab, self.shared.clone()))
+        }
+
         fn download_handler(&self) -> Option<DownloadHandler> {
             Some(requests::TabDownloads::new(self.tab, self.shared.clone()))
         }
@@ -1648,6 +1755,47 @@ fn resource_type(t: cef::ResourceType) -> Rt {
     }
 }
 
+wrap_find_handler! {
+    struct TabFind {
+        tab: TabId,
+        shared: Arc<Shared>,
+    }
+
+    impl FindHandler {
+        // On the UI thread, several times per search as matches are counted.
+        fn on_find_result(
+            &self,
+            _browser: Option<&mut Browser>,
+            _identifier: i32,
+            count: i32,
+            _selection_rect: Option<&Rect>,
+            active_match_ordinal: i32,
+            _final_update: i32,
+        ) {
+            let result = FindResult {
+                count: u32::try_from(count).unwrap_or(0),
+                active: u32::try_from(active_match_ordinal).unwrap_or(0),
+            };
+            self.shared
+                .found
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(self.tab, result);
+            (self.shared.on_reply)(self.shared.window);
+        }
+    }
+}
+
+/// Chromium's zoom level (0 = 100%, each step ×1.2) in whole percent.
+fn zoom_level_percent(level: f64) -> u32 {
+    let percent = (1.2f64.powf(level) * 100.0).round();
+    if percent.is_finite() && percent >= 1.0 {
+        percent as u32
+    } else {
+        100
+    }
+}
+
 wrap_keyboard_handler! {
     struct TabKeys {
         shared: Arc<Shared>,
@@ -1718,10 +1866,15 @@ type OsKeyEvent<'a> = *mut u8;
 pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
     let ctrl = modifiers & EVENTFLAG_CONTROL_DOWN != 0;
     let shift = modifiers & EVENTFLAG_SHIFT_DOWN != 0;
-    if key_code == 0x7B && !ctrl && !shift {
-        return Some(Shortcut::DevTools); // F12
-    }
     let alt = modifiers & EVENTFLAG_ALT_DOWN != 0;
+    if !ctrl && !alt {
+        match (key_code, shift) {
+            (0x7B, false) => return Some(Shortcut::DevTools), // F12
+            (0x72, false) => return Some(Shortcut::FindNext), // F3
+            (0x72, true) => return Some(Shortcut::FindPrevious),
+            _ => {}
+        }
+    }
     if alt && !ctrl && !shift {
         return match key_code {
             0x25 => Some(Shortcut::Back),    // Left
@@ -1736,6 +1889,15 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
     // Windows virtual-key codes, which CEF reports on every platform.
     match (key_code, shift) {
         (0x54, false) => Some(Shortcut::NewTab),   // T
+        (0x54, true) => Some(Shortcut::ReopenTab), // Shift+T
+        (0x46, false) => Some(Shortcut::Find),     // F
+        (0x47, false) => Some(Shortcut::FindNext), // G
+        (0x47, true) => Some(Shortcut::FindPrevious),
+        (0x50, false) => Some(Shortcut::Print), // P
+        // = and + share a key (Shift or not); the keypad has its own.
+        (0xBB | 0x6B, _) => Some(Shortcut::ZoomIn),
+        (0xBD | 0x6D, false) => Some(Shortcut::ZoomOut),
+        (0x30 | 0x60, false) => Some(Shortcut::ZoomReset),
         (0x57, false) => Some(Shortcut::CloseTab), // W
         (0x09, false) => Some(Shortcut::NextTab),  // Tab
         (0x09, true) => Some(Shortcut::PreviousTab),
@@ -1769,6 +1931,39 @@ mod tests {
             Some(Shortcut::CommandBar)
         );
         assert_eq!(shortcut_for(0, 0x4B), None, "plain K is typing");
+    }
+
+    #[test]
+    fn everyday_shortcuts() {
+        let ctrl = EVENTFLAG_CONTROL_DOWN;
+        let shift = EVENTFLAG_SHIFT_DOWN;
+        assert_eq!(shortcut_for(ctrl, 0x46), Some(Shortcut::Find));
+        assert_eq!(shortcut_for(0, 0x72), Some(Shortcut::FindNext));
+        assert_eq!(shortcut_for(shift, 0x72), Some(Shortcut::FindPrevious));
+        assert_eq!(
+            shortcut_for(ctrl | shift, 0x47),
+            Some(Shortcut::FindPrevious)
+        );
+        assert_eq!(shortcut_for(ctrl, 0xBB), Some(Shortcut::ZoomIn));
+        assert_eq!(
+            shortcut_for(ctrl | shift, 0xBB),
+            Some(Shortcut::ZoomIn),
+            "Ctrl++"
+        );
+        assert_eq!(shortcut_for(ctrl, 0x6D), Some(Shortcut::ZoomOut));
+        assert_eq!(shortcut_for(ctrl, 0x30), Some(Shortcut::ZoomReset));
+        assert_eq!(shortcut_for(ctrl | shift, 0x54), Some(Shortcut::ReopenTab));
+        assert_eq!(shortcut_for(ctrl, 0x50), Some(Shortcut::Print));
+        assert_eq!(shortcut_for(0, 0x46), None, "plain F is typing");
+        assert_eq!(shortcut_for(ctrl | EVENTFLAG_ALT_DOWN, 0x72), None);
+    }
+
+    #[test]
+    fn zoom_percent() {
+        assert_eq!(zoom_level_percent(0.0), 100);
+        assert_eq!(zoom_level_percent(1.0), 120);
+        assert_eq!(zoom_level_percent(-1.0), 83);
+        assert_eq!(zoom_level_percent(f64::NAN), 100);
     }
 
     #[test]
@@ -1853,7 +2048,11 @@ mod tests {
             shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x39),
             Some(Shortcut::Workspace(None))
         );
-        assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x30), None);
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x30),
+            Some(Shortcut::ZoomReset),
+            "Ctrl+0 is not a workspace"
+        );
         let altgr = EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN;
         assert_eq!(shortcut_for(altgr, 0x31), None, "AltGr+1 types a character");
         assert_eq!(shortcut_for(EVENTFLAG_ALT_DOWN, 0x25), Some(Shortcut::Back));

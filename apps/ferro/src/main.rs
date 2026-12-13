@@ -15,6 +15,8 @@
 //!       [--content-style alloy|chrome]
 //! Ctrl+T new tab (search, most-visited sites, bookmarks) · Ctrl+W close · Ctrl+Tab / Ctrl+Shift+Tab switch · Ctrl+L address bar
 //! Ctrl+R reload · Ctrl+Shift+S sleep (freeze) all other tabs · F12 DevTools
+//! Ctrl+F find in page (Enter / F3 / Ctrl+G next, with Shift previous) · Ctrl+P print
+//! Ctrl+= / Ctrl+- / Ctrl+0 zoom (per site, while Ferro runs) · Ctrl+Shift+T reopen a closed tab
 //! Ctrl+K command bar: switch tabs, open an address, search, run a command
 //! Ctrl+Shift+N private window: in-memory profile, nothing saved
 //! Ctrl+J downloads page: search, pause, resume, retry; the history is saved encrypted

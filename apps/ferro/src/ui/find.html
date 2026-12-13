@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Find in page</title>
+<style>
+  :root { color-scheme: light; --surface: #FFFFFF; --line: #E2E0DA; --ink: #2A2A28; --ink-2: #5F5E5A; --ink-3: #A3A19B; --accent: #3B5BDB; --none: #B3372B; }
+  body.private { --accent: #6741D9; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--surface); }
+  body { font: 13px/1.4 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); }
+  /* Hangs from the top of the page: open at the top, edged below and on the sides. */
+  .bar { height: 100%; display: flex; align-items: center; gap: 4px; padding: 0 6px 0 12px;
+         border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; }
+  input { flex: 1; min-width: 0; height: 30px; border: 0; outline: none; background: none; font: inherit; font-size: 13.5px; color: inherit; }
+  input::placeholder { color: var(--ink-3); }
+  .count { flex: none; min-width: 52px; text-align: right; padding-right: 6px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .count.none { color: var(--none); }
+  .sep { flex: none; width: 1px; height: 20px; background: var(--line); margin: 0 2px; }
+  button { flex: none; width: 28px; height: 28px; border: 0; border-radius: 7px; background: none; color: var(--ink-2); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  button:hover:not(:disabled) { background: #F2F1EE; color: var(--ink); }
+  button:disabled { color: var(--ink-3); cursor: default; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+</style>
+</head>
+<body>
+<div class="bar" role="search">
+  <input id="q" type="text" autocomplete="off" spellcheck="false" aria-label="Find in page" placeholder="Find in page">
+  <span class="count" id="count" role="status" aria-live="polite"></span>
+  <span class="sep" aria-hidden="true"></span>
+  <button id="prev" aria-label="Previous match" title="Previous (Shift Enter)"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg></button>
+  <button id="next" aria-label="Next match" title="Next (Enter)"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+  <button id="close" aria-label="Close find bar" title="Close (Esc)"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+</div>
+<script>
+(() => {
+  'use strict';
+  const PREFIX = '%RB_UI_PREFIX%';
+  const send = (msg) => console.debug(PREFIX + JSON.stringify(msg));
+  const $ = (id) => document.getElementById(id);
+  const q = $('q');
+  let result = null;
+
+  function draw() {
+    const count = $('count');
+    const has = q.value.length > 0;
+    if (!has || !result) {
+      count.textContent = '';
+      count.className = 'count';
+    } else if (result.count === 0) {
+      count.textContent = 'No results';
+      count.className = 'count none';
+    } else {
+      // No match selected yet: just how many.
+      count.textContent = result.active ? `${result.active} of ${result.count}`
+        : result.count === 1 ? '1 match' : `${result.count} matches`;
+      count.className = 'count';
+    }
+    const any = has && !!result && result.count > 0;
+    $('prev').disabled = !any;
+    $('next').disabled = !any;
+  }
+
+  window.rb = {
+    // Open with the last search, selected, so typing replaces it.
+    open(state) {
+      document.body.classList.toggle('private', !!state.private);
+      q.value = state.q || '';
+      result = null;
+      draw();
+      q.focus();
+      q.select();
+    },
+    // How many matches the page has, and which is selected.
+    result(r) {
+      result = r;
+      draw();
+    },
+  };
+
+  const step = (forward) => { if (q.value) send({ cmd: 'find_step', forward }); };
+  q.addEventListener('input', () => {
+    result = null;
+    draw();
+    send({ cmd: 'find_query', q: q.value });
+  });
+  q.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); step(!e.shiftKey); }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); send({ cmd: 'find_close' }); }
+  });
+  $('prev').addEventListener('click', () => step(false));
+  $('next').addEventListener('click', () => step(true));
+  $('close').addEventListener('click', () => send({ cmd: 'find_close' }));
+  draw();
+})();
+</script>
+</body>
+</html>

@@ -38,6 +38,10 @@ pub struct Context {
     /// The active tab shows a web page (so it can be bookmarked).
     pub active_web: bool,
     pub active_bookmarked: bool,
+    /// The active page is zoomed in or out.
+    pub zoomed: bool,
+    /// A closed tab can be reopened.
+    pub can_reopen: bool,
     /// Bookmarks and history pages matching the query, best first, as the
     /// shell found them (none in a private window for history).
     pub pages: Vec<PalettePage>,
@@ -108,6 +112,12 @@ pub enum Cmd {
     Bookmarks,
     ToggleBookmark,
     Settings,
+    Find,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    ReopenTab,
+    Print,
 }
 
 struct CommandSpec {
@@ -222,6 +232,42 @@ const COMMANDS: &[CommandSpec] = &[
         hint: "Ctrl D",
     },
     CommandSpec {
+        cmd: Cmd::Find,
+        key: "find",
+        keywords: "search text page word",
+        hint: "Ctrl F",
+    },
+    CommandSpec {
+        cmd: Cmd::ZoomIn,
+        key: "zoom_in",
+        keywords: "bigger larger magnify text size",
+        hint: "Ctrl +",
+    },
+    CommandSpec {
+        cmd: Cmd::ZoomOut,
+        key: "zoom_out",
+        keywords: "smaller text size",
+        hint: "Ctrl -",
+    },
+    CommandSpec {
+        cmd: Cmd::ZoomReset,
+        key: "zoom_reset",
+        keywords: "actual size 100 reset zoom",
+        hint: "Ctrl 0",
+    },
+    CommandSpec {
+        cmd: Cmd::ReopenTab,
+        key: "reopen_tab",
+        keywords: "restore undo closed tab",
+        hint: "Ctrl ⇧ T",
+    },
+    CommandSpec {
+        cmd: Cmd::Print,
+        key: "print",
+        keywords: "printer paper pdf",
+        hint: "Ctrl P",
+    },
+    CommandSpec {
         cmd: Cmd::ForgetPermissions,
         key: "forget_permissions",
         keywords: "permissions camera microphone location reset site",
@@ -269,6 +315,12 @@ impl CommandSpec {
             Cmd::History => "Show history",
             Cmd::Bookmarks => "Show bookmarks",
             Cmd::Settings => "Open settings",
+            Cmd::Find if ctx.active_web => "Find in page",
+            Cmd::ZoomIn if ctx.active_web => "Zoom in",
+            Cmd::ZoomOut if ctx.active_web => "Zoom out",
+            Cmd::ZoomReset if ctx.active_web && ctx.zoomed => "Reset zoom",
+            Cmd::ReopenTab if ctx.can_reopen => "Reopen closed tab",
+            Cmd::Print if ctx.active_web => "Print page",
             Cmd::ToggleBookmark if ctx.active_web => {
                 if ctx.active_bookmarked {
                     "Remove bookmark"
@@ -693,5 +745,23 @@ mod tests {
         assert!(fuzzy("form", "Form with unsaved work") > fuzzy("form", "platform news"));
         assert_eq!(fuzzy("xyz", "Rust"), None);
         assert_eq!(fuzzy("", "Rust"), None);
+    }
+
+    #[test]
+    fn page_commands_need_a_web_page() {
+        // Each command, found by a word of its title.
+        let has = |ctx: &Context, id: &str, q: &str| ids(&results(q, ctx)).contains(&id);
+        let mut c = ctx();
+        assert!(!has(&c, "cmd:find", "find"), "not on a non-web page");
+        assert!(!has(&c, "cmd:print", "print"));
+        assert!(!has(&c, "cmd:reopen_tab", "reopen"), "nothing closed yet");
+        c.active_web = true;
+        c.can_reopen = true;
+        assert!(has(&c, "cmd:find", "find") && has(&c, "cmd:print", "print"));
+        assert!(has(&c, "cmd:zoom_in", "zoom in") && has(&c, "cmd:zoom_out", "zoom out"));
+        assert!(has(&c, "cmd:reopen_tab", "reopen"));
+        assert!(!has(&c, "cmd:zoom_reset", "reset"), "only when zoomed");
+        c.zoomed = true;
+        assert!(has(&c, "cmd:zoom_reset", "reset"));
     }
 }

@@ -637,6 +637,8 @@
     sleep: '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>',
     devtools: '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4"/>',
     search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+    reopen: '<path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 4v5h5"/>',
+    print: '<path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
     settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   };
   const menu = $('menu');
@@ -1015,11 +1017,16 @@
     const items = [
       { icon: 'new_tab', label: 'New tab', hint: 'Ctrl T', msg: { cmd: 'new_tab' } },
       { icon: 'private', label: 'Private window', hint: 'Ctrl Shift N', msg: { cmd: 'new_private_window' } },
+    ];
+    if (s.can_reopen) {
+      items.push({ icon: 'reopen', label: 'Reopen closed tab', hint: 'Ctrl Shift T', msg: { cmd: 'reopen_tab' } });
+    }
+    items.push(
       null,
       { icon: 'history', label: 'History', hint: 'Ctrl H', msg: { cmd: 'library', view: 'history' } },
       { icon: 'bookmarks', label: 'Bookmarks', hint: 'Ctrl Shift O', msg: { cmd: 'library', view: 'bookmarks' } },
       { icon: 'downloads', label: 'Downloads', hint: 'Ctrl J', msg: { cmd: 'downloads' } },
-    ];
+    );
     // null: the page cannot be bookmarked.
     if (s.bookmarked != null) {
       items.push({ icon: 'star', label: s.bookmarked ? 'Remove bookmark' : 'Bookmark this page', hint: 'Ctrl D', msg: { cmd: 'bookmark' } });
@@ -1029,6 +1036,13 @@
       { icon: 'search', label: 'Search', hint: 'Ctrl K', msg: { cmd: 'palette' } },
       { icon: 'sleep', label: 'Sleep other tabs', hint: 'Ctrl Shift S', msg: { cmd: 'sleep_others' } },
     );
+    // A web page (a new tab's address is empty): find and print it.
+    if (s.active != null && s.url) {
+      items.push(
+        { icon: 'search', label: 'Find in page', hint: 'Ctrl F', msg: { cmd: 'find' } },
+        { icon: 'print', label: 'Print', hint: 'Ctrl P', msg: { cmd: 'print' } },
+      );
+    }
     if (s.active != null) {
       items.push({ icon: 'devtools', label: s.devtools ? 'Close developer tools' : 'Developer tools', hint: 'F12', msg: { cmd: 'dev_tools' } });
     }

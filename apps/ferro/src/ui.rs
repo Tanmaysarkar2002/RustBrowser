@@ -23,6 +23,10 @@ pub struct UiState {
     pub shields: bool,
     /// DevTools is open for the active tab.
     pub devtools: bool,
+    /// The active page's zoom in percent; the toolbar shows it when not 100.
+    pub zoom: u32,
+    /// A closed tab can be reopened (Ctrl+Shift+T).
+    pub can_reopen: bool,
     pub tabs: Vec<UiTab>,
     /// The groups of the current workspace.
     pub groups: Vec<UiGroup>,
@@ -471,6 +475,25 @@ pub enum UiCommand {
     NewTabRemoveSite {
         site: String,
     },
+    /// Zoom the active page (the toolbar's zoom button resets it).
+    Zoom {
+        step: ZoomStep,
+    },
+    /// Open the find bar (or select its text if open).
+    Find,
+    /// The find bar's text changed: search afresh.
+    FindQuery {
+        q: String,
+    },
+    /// The next or previous match.
+    FindStep {
+        forward: bool,
+    },
+    FindClose,
+    /// Reopen the last closed tab.
+    ReopenTab,
+    /// Print the active page.
+    Print,
     /// Clear what is ticked, in this window's profile.
     ClearData {
         history: bool,
@@ -487,6 +510,29 @@ pub enum LibraryView {
     #[default]
     History,
     Bookmarks,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoomStep {
+    In,
+    Out,
+    Reset,
+}
+
+/// What the find bar opens with.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiFindBar {
+    pub private: bool,
+    /// The last search in this window, selected so typing replaces it.
+    pub q: String,
+}
+
+/// The find bar's match count: `active` of `count` (from 1).
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiFindResult {
+    pub count: u32,
+    pub active: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -757,6 +803,8 @@ mod tests {
             blocked: 2,
             shields: true,
             devtools: false,
+            zoom: 100,
+            can_reopen: false,
             tabs: vec![UiTab {
                 id: 1,
                 title: "</script><b>".into(),
@@ -864,6 +912,38 @@ mod tests {
         );
         assert!(is_new_tab("about:blank") && is_new_tab(""));
         assert!(!is_new_tab("https://a.example/"));
+    }
+
+    #[test]
+    fn parses_everyday_commands() {
+        assert_eq!(
+            parse_command(r#"{"cmd":"zoom","step":"reset"}"#).unwrap(),
+            UiCommand::Zoom {
+                step: ZoomStep::Reset
+            }
+        );
+        assert!(parse_command(r#"{"cmd":"zoom","step":"sideways"}"#).is_err());
+        assert_eq!(parse_command(r#"{"cmd":"find"}"#).unwrap(), UiCommand::Find);
+        assert_eq!(
+            parse_command(r#"{"cmd":"find_query","q":"needle"}"#).unwrap(),
+            UiCommand::FindQuery { q: "needle".into() }
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"find_step","forward":false}"#).unwrap(),
+            UiCommand::FindStep { forward: false }
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"find_close"}"#).unwrap(),
+            UiCommand::FindClose
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"reopen_tab"}"#).unwrap(),
+            UiCommand::ReopenTab
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"print"}"#).unwrap(),
+            UiCommand::Print
+        );
     }
 
     #[test]

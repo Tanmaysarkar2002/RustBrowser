@@ -43,6 +43,11 @@
   .star[aria-pressed="true"] svg { fill: currentColor; }
   .star:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .star[hidden] { display: none; }
+  .zoom { flex: none; height: 24px; padding: 0 8px; border: 0; border-radius: 7px; background: rgba(0,0,0,.06); color: var(--ink-2);
+          font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .zoom:hover { background: rgba(0,0,0,.1); }
+  .zoom:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .zoom[hidden] { display: none; }
 
   /* A permission request replaces the address field until answered: it is
      browser UI, outside the page, so the page cannot draw over it. */
@@ -89,6 +94,7 @@
   <form class="address" id="address-form" autocomplete="off">
     <span id="security" class="security"></span>
     <input id="address" aria-label="Address and search" placeholder="Search or enter address (Ctrl L)" spellcheck="false">
+    <button type="button" class="zoom" id="zoom" hidden></button>
     <button type="button" class="star" id="star" aria-pressed="false" hidden><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg></button>
     <span class="shields" id="shields" role="status"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="blocked">0</span></span>
   </form>
@@ -158,12 +164,17 @@
       star.setAttribute('aria-pressed', String(!!s.bookmarked));
       star.title = s.bookmarked ? 'Remove bookmark (Ctrl D)' : 'Bookmark this page (Ctrl D)';
       star.setAttribute('aria-label', s.bookmarked ? 'Remove bookmark' : 'Bookmark this page');
+      const zoom = $('zoom');
+      zoom.hidden = !s.zoom || s.zoom === 100;
+      zoom.textContent = s.zoom + '%';
+      zoom.title = `Zoom ${s.zoom}%: click to reset (Ctrl 0)`;
+      zoom.setAttribute('aria-label', `Zoom ${s.zoom} percent, reset`);
       const shields = $('shields');
       shields.classList.toggle('off', !s.shields);
       $('blocked').textContent = s.shields ? s.blocked : 'off';
       shields.title = s.shields
         ? `Shields: ${s.blocked} ads and trackers blocked on this page`
-        : 'Shields are off (no filter lists loaded)';
+        : 'Ad blocking is off';
       renderPrompt(s.prompt);
       renderDownloads(s.downloads_button || {}, !!s.downloads_open);
       renderCloseWarning(s.close_warning);
@@ -260,6 +271,7 @@
   $('reload').addEventListener('click', () => send({ cmd: 'reload' }));
   $('devtools').addEventListener('click', () => send({ cmd: 'dev_tools' }));
   $('star').addEventListener('click', () => send({ cmd: 'bookmark' }));
+  $('zoom').addEventListener('click', () => send({ cmd: 'zoom', step: 'reset' }));
 
   send({ cmd: 'ready' });
 })();

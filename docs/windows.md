@@ -66,6 +66,10 @@ Tick each one, and note anything that looks different from Linux.
    - Ctrl+T new tab, Ctrl+W close, Ctrl+Tab switch, Ctrl+L address bar;
    - Ctrl+K command bar, Ctrl+J downloads, Ctrl+H history, Ctrl+D bookmark, Ctrl+Shift+O bookmarks;
    - Ctrl+Shift+N private window, F12 DevTools.
+   - Ctrl+F opens the find bar at the page's top right: typing highlights the matches and shows "1 of N"; Enter, F3 and Ctrl+G go to the next, with Shift the previous; Esc closes it.
+   - Ctrl+= and Ctrl+- zoom (the toolbar shows "110%"; clicking it, or Ctrl+0, resets). Another tab on the same site has the same zoom.
+   - Ctrl+W then Ctrl+Shift+T brings the tab back, and Back still works in it.
+   - Ctrl+P opens the Windows print dialog; **Microsoft Print to PDF** saves the page.
    - DevTools opens in its own window with Ferro's icon. Open and close it with F12 a few times (and once with its X), then switch to another app and open a private window: no crash. Closing Ferro with DevTools open shuts down cleanly.
    - clicking or right-clicking the logo at the top of the sidebar opens a menu with the same commands; History in it opens the history page.
    - Ctrl+T opens the new-tab page with the cursor in its search box: typing an address or words and pressing Enter goes there; sites you visited show up under **Most visited**.

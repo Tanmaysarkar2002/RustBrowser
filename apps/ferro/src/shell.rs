@@ -11,7 +11,9 @@ use cef::*;
 use rb_browser::Browser;
 use rb_core::{GroupId, Millis, Pressure, WorkspaceId};
 use rb_engine::{Command, Engine};
-use rb_engine_cef::{CefEngine, ContentStyle, Shared, Shortcut, UI_MESSAGE_PREFIX, WindowKey};
+use rb_engine_cef::{
+    CefEngine, ContentStyle, Shared, Shortcut, UI_MESSAGE_PREFIX, WindowKey, Zoom,
+};
 use rb_lifecycle::{Policy, SystemInfo};
 use rb_privacy::PrivacyEngine;
 use std::cell::{Cell, RefCell};
@@ -35,6 +37,13 @@ const DOWNLOADS_HTML: &str = include_str!("ui/downloads.html");
 const LIBRARY_HTML: &str = include_str!("ui/library.html");
 const SETTINGS_HTML: &str = include_str!("ui/settings.html");
 const NEW_TAB_HTML: &str = include_str!("ui/newtab.html");
+const FIND_HTML: &str = include_str!("ui/find.html");
+/// The find bar, hanging from the page's top right corner.
+const FIND_WIDTH: i32 = 380;
+const FIND_HEIGHT: i32 = 44;
+const FIND_MARGIN: i32 = 16;
+/// Closed tabs kept per window for Ctrl+Shift+T.
+const CLOSED_TABS_KEPT: usize = 20;
 const PALETTE_WIDTH: i32 = 620;
 /// Gap between the toolbar and the command bar.
 const PALETTE_TOP: i32 = 28;
@@ -156,6 +165,10 @@ struct Shell {
     settings_page: Option<SettingsPage>,
     /// Over a blank tab: search, most-visited sites, bookmarks.
     new_tab_page: Option<NewTabPage>,
+    /// Find in page (Ctrl+F).
+    find_bar: Option<FindBar>,
+    /// Recently closed tabs, the latest last (Ctrl+Shift+T). In memory only.
+    closed_tabs: Vec<ClosedTab>,
     /// The sleep timing from Settings that this window's policy follows;
     /// another window may change it.
     sleep_after: settings::SleepAfter,
@@ -281,6 +294,25 @@ struct NewTabPage {
     tab: Option<rb_core::TabId>,
 }
 
+/// The find bar, over the page's top right corner.
+struct FindBar {
+    page: OverlayPage,
+    /// The search text. Kept when the bar closes, for the next Ctrl+F.
+    q: String,
+    /// The tab it searches.
+    tab: Option<rb_core::TabId>,
+    /// The match count it shows.
+    shown: Option<rb_engine_cef::FindResult>,
+}
+
+/// A closed tab, to reopen.
+struct ClosedTab {
+    url: String,
+    workspace: WorkspaceId,
+    back: Vec<String>,
+    forward: Vec<String>,
+}
+
 /// What a user command can fail with. Logged, not shown.
 type CmdResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -354,12 +386,7 @@ pub fn run(sandbox_info: *mut std::ffi::c_void) -> i32 {
         .init();
 
     // Before Chromium reads the profile.
-    if let Err(e) = crate::profile_prefs::write(
-        std::path::Path::new(&profile_dir()),
-        &rb_engine_cef::downloads::download_dir(),
-    ) {
-        warn!(error = %e, "could not set privacy preferences");
-    }
+    write_profile_prefs();
     match crate::profile_prefs::remove_plaintext_history(std::path::Path::new(&profile_dir())) {
         Ok(0) => {}
         Ok(n) => info!(files = n, "removed Chromium's plaintext history"),
@@ -388,7 +415,19 @@ pub fn run(sandbox_info: *mut std::ffi::c_void) -> i32 {
     }
     run_message_loop();
     shutdown();
+    // Chromium saved its preferences on the way out: take out what names
+    // sites (the zoom levels) now rather than at the next start.
+    write_profile_prefs();
     0
+}
+
+fn write_profile_prefs() {
+    if let Err(e) = crate::profile_prefs::write(
+        std::path::Path::new(&profile_dir()),
+        &rb_engine_cef::downloads::download_dir(),
+    ) {
+        warn!(error = %e, "could not set privacy preferences");
+    }
 }
 
 fn switch(cmd_line: &CommandLine, name: &str) -> String {
@@ -786,6 +825,10 @@ impl Shell {
             devtools_open: active_tab.is_some_and(|t| t.signals.devtools_attached),
             active_web,
             active_bookmarked: active_web && crate::library::with(|l| l.is_bookmarked(active_url)),
+            zoomed: self
+                .page_active()
+                .is_some_and(|id| self.browser.engine().zoom_percent(id) != 100),
+            can_reopen: !self.closed_tabs.is_empty(),
             pages,
         }
     }
@@ -813,6 +856,172 @@ impl Shell {
         if let Some(p) = &self.new_tab_page {
             p.page.overlay.set_bounds(Some(&page));
         }
+        if let Some(p) = &self.find_bar {
+            p.page.overlay.set_bounds(Some(&self.find_rect()));
+        }
+    }
+
+    /// Where the find bar goes: the page's top right corner.
+    fn find_rect(&self) -> Rect {
+        let page = self.page_rect();
+        let width = FIND_WIDTH.min(page.width - 2 * FIND_MARGIN).max(200);
+        Rect {
+            x: page.x + page.width - width - FIND_MARGIN,
+            y: page.y,
+            width,
+            height: FIND_HEIGHT,
+        }
+    }
+
+    /// A tab whose page can be searched, zoomed or printed: the active one,
+    /// loaded, and not a new tab.
+    fn page_active(&self) -> Option<rb_core::TabId> {
+        self.loaded_active().filter(|id| {
+            self.browser
+                .tabs()
+                .tab(*id)
+                .is_ok_and(|t| !ui::is_new_tab(&t.url))
+        })
+    }
+
+    /// Open the find bar on the active page, with the last search selected
+    /// and searched again. Already open: select its text.
+    fn open_find(&mut self) -> CmdResult {
+        let Some(tab) = self.page_active() else {
+            return Ok(());
+        };
+        let bounds = self.find_rect();
+        let private = self.private;
+        let Some(p) = self.find_bar.as_mut().filter(|p| p.page.view.is_some()) else {
+            return Ok(());
+        };
+        p.page.show(&bounds);
+        p.tab = Some(tab);
+        p.shown = None;
+        let state = ui::UiFindBar {
+            private,
+            q: p.q.clone(),
+        };
+        // The text is shown in an input's value.
+        let json = serde_json::to_string(&state).unwrap_or_default();
+        p.page.run(&format!("window.rb && rb.open({json});"));
+        let q = p.q.clone();
+        Ok(self.browser.engine().find(tab, &q, true, false)?)
+    }
+
+    /// The find bar's text changed.
+    fn find_query(&mut self, q: String) -> CmdResult {
+        let Some(p) = self.find_bar.as_mut() else {
+            return Ok(());
+        };
+        p.q = q;
+        p.shown = None;
+        let (Some(tab), q) = (p.tab, p.q.clone()) else {
+            return Ok(());
+        };
+        Ok(self.browser.engine().find(tab, &q, true, false)?)
+    }
+
+    /// The next or previous match (F3, Enter). With the bar closed, open it.
+    fn find_step(&mut self, forward: bool) -> CmdResult {
+        let open = self.find_bar.as_ref().is_some_and(|p| p.page.open);
+        if !open {
+            return self.open_find();
+        }
+        let Some((Some(tab), q)) = self.find_bar.as_ref().map(|p| (p.tab, p.q.clone())) else {
+            return Ok(());
+        };
+        Ok(self.browser.engine().find(tab, &q, forward, true)?)
+    }
+
+    /// Close the find bar, keeping the selected match selected.
+    fn close_find(&mut self, refocus: bool) {
+        let Some(p) = self.find_bar.as_mut() else {
+            return;
+        };
+        let tab = p.tab.take();
+        if !p.page.hide() {
+            return;
+        }
+        if let Some(tab) = tab {
+            self.browser.engine().stop_finding(tab);
+        }
+        if refocus {
+            self.focus_active();
+        }
+    }
+
+    /// Close the find bar when its tab is no longer on screen, and show it
+    /// the latest match count.
+    fn sync_find_bar(&mut self) {
+        let active = self.page_active();
+        let Some(p) = self.find_bar.as_mut() else {
+            return;
+        };
+        if !p.page.open {
+            return;
+        }
+        if p.tab != active {
+            self.close_find(false);
+            return;
+        }
+        let found = p.tab.and_then(|t| self.browser.engine().find_result(t));
+        if found.is_some() && found != p.shown {
+            p.shown = found;
+            let r = found.unwrap_or_default();
+            let json = serde_json::to_string(&ui::UiFindResult {
+                count: r.count,
+                active: r.active,
+            })
+            .unwrap_or_default();
+            p.page.run(&format!("window.rb && rb.result({json});"));
+        }
+    }
+
+    /// Close a tab, remembering it for Ctrl+Shift+T.
+    fn close_tab(&mut self, id: rb_core::TabId, now: Millis) -> CmdResult {
+        let t = self.browser.tabs().tab(id)?;
+        if !ui::is_new_tab(&t.url) {
+            let (back, forward) = self.browser.engine().export_history(id).unwrap_or_default();
+            self.closed_tabs.push(ClosedTab {
+                url: t.url.clone(),
+                workspace: t.workspace,
+                back,
+                forward,
+            });
+            if self.closed_tabs.len() > CLOSED_TABS_KEPT {
+                self.closed_tabs.remove(0);
+            }
+        }
+        self.browser.close(id, now)?;
+        Ok(())
+    }
+
+    /// Reopen the last closed tab, with its back and forward history, in
+    /// its workspace if that still exists.
+    fn reopen_tab(&mut self) -> CmdResult {
+        let Some(closed) = self.closed_tabs.pop() else {
+            return Ok(());
+        };
+        let exists = self
+            .browser
+            .tabs()
+            .workspaces()
+            .any(|w| w.id == closed.workspace);
+        let ws = if exists {
+            closed.workspace
+        } else {
+            self.workspace
+        };
+        if ws != self.workspace {
+            self.switch_workspace(ws)?;
+        }
+        let now = self.now();
+        let id = self.browser.open(ws, &closed.url, now)?;
+        self.browser
+            .engine_mut()
+            .import_history(id, closed.back, closed.forward);
+        Ok(self.browser.activate(id, now)?)
     }
 
     /// Move the corner masks onto the page card's corners.
@@ -949,13 +1158,22 @@ impl Shell {
                 .engine_mut()
                 .execute(Command::SetVisible { tab, visible: true });
         }
-        // A blank tab's keyboard goes to the new-tab page over it.
-        if let Some(view) = self
+        // A blank tab's keyboard goes to the new-tab page over it, and a
+        // searched page's to its find bar.
+        let active = self.active();
+        let over = self
             .new_tab_page
             .as_ref()
-            .filter(|p| p.page.open)
-            .and_then(|p| p.page.view.as_ref())
-        {
+            .map(|p| &p.page)
+            .filter(|p| p.open)
+            .or_else(|| {
+                self.find_bar
+                    .as_ref()
+                    .filter(|f| f.tab.is_some() && f.tab == active)
+                    .map(|f| &f.page)
+                    .filter(|p| p.open)
+            });
+        if let Some(view) = over.and_then(|p| p.view.as_ref()) {
             View::from(view).request_focus();
         }
     }
@@ -1002,6 +1220,12 @@ impl Shell {
             Cmd::ToggleBookmark => Shortcut::Bookmark,
             Cmd::Back => Shortcut::Back,
             Cmd::Forward => Shortcut::Forward,
+            Cmd::Find => Shortcut::Find,
+            Cmd::ZoomIn => Shortcut::ZoomIn,
+            Cmd::ZoomOut => Shortcut::ZoomOut,
+            Cmd::ZoomReset => Shortcut::ZoomReset,
+            Cmd::ReopenTab => Shortcut::ReopenTab,
+            Cmd::Print => Shortcut::Print,
             Cmd::NewWorkspace => return self.new_workspace(),
             Cmd::TogglePin | Cmd::ToggleKeepAwake | Cmd::NewGroup | Cmd::ForgetPermissions => {
                 return match self.active() {
@@ -1051,6 +1275,7 @@ impl Shell {
         self.follow_settings();
         self.push_settings_page();
         self.sync_new_tab_page();
+        self.sync_find_bar();
     }
 
     /// Show the new-tab page while the active tab is blank, and send it
@@ -1475,6 +1700,10 @@ impl Shell {
             can_forward,
             blocked: active.map_or(0, |id| self.browser.engine().blocked_count(id)),
             devtools: active_tab.is_some_and(|t| t.signals.devtools_attached),
+            zoom: self
+                .page_active()
+                .map_or(100, |id| self.browser.engine().zoom_percent(id)),
+            can_reopen: !self.closed_tabs.is_empty(),
             shields: crate::filter_lists::active(),
             memory: UiMemory {
                 bytes: self.last_memory,
@@ -1535,6 +1764,7 @@ impl Shell {
             (4, "ferro-library", LIBRARY_HTML),
             (5, "ferro-settings", SETTINGS_HTML),
             (6, "ferro-newtab", NEW_TAB_HTML),
+            (7, "ferro-find", FIND_HTML),
         ] {
             let html = serde_json::to_string(&html.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX))
                 .unwrap_or_default();
@@ -1582,6 +1812,7 @@ impl Shell {
                 p.shown = None;
                 p.page.attach(view)
             }),
+            "ferro-find" => self.find_bar.as_mut().is_some_and(|p| p.page.attach(view)),
             "ferro-palette" => self.palette.as_mut().is_some_and(|p| p.page.attach(view)),
             _ => false,
         };
@@ -1642,9 +1873,7 @@ impl Shell {
                 }
             }
             UiCommand::Activate { tab: id } => self.browser.activate(tab(id), now)?,
-            UiCommand::Close { tab: id } => {
-                self.browser.close(tab(id), now)?;
-            }
+            UiCommand::Close { tab: id } => self.close_tab(tab(id), now)?,
             UiCommand::NewTab => self.shortcut(Shortcut::NewTab)?,
             UiCommand::NewPrivateWindow => self.shortcut(Shortcut::NewPrivateWindow)?,
             UiCommand::Navigate { input } => match (ui::to_url(&input), self.active()) {
@@ -1727,6 +1956,17 @@ impl Shell {
                 info!(on, "ad blocking");
             }
             UiCommand::RefreshFilterLists => crate::filter_lists::refresh(true),
+            UiCommand::Zoom { step } => self.shortcut(match step {
+                ui::ZoomStep::In => Shortcut::ZoomIn,
+                ui::ZoomStep::Out => Shortcut::ZoomOut,
+                ui::ZoomStep::Reset => Shortcut::ZoomReset,
+            })?,
+            UiCommand::Find => self.open_find()?,
+            UiCommand::FindQuery { q } => self.find_query(q)?,
+            UiCommand::FindStep { forward } => self.find_step(forward)?,
+            UiCommand::FindClose => self.close_find(true),
+            UiCommand::ReopenTab => self.reopen_tab()?,
+            UiCommand::Print => self.shortcut(Shortcut::Print)?,
             UiCommand::ClearData {
                 history,
                 downloads,
@@ -1962,8 +2202,26 @@ impl Shell {
                 let home = self.home.clone();
                 self.open_tab(self.workspace, &home)?;
             }
-            (Shortcut::CloseTab, Some(id)) => {
-                self.browser.close(id, now)?;
+            (Shortcut::CloseTab, Some(id)) => self.close_tab(id, now)?,
+            (Shortcut::ReopenTab, _) => self.reopen_tab()?,
+            (Shortcut::Find, _) => self.open_find()?,
+            (Shortcut::FindNext | Shortcut::FindPrevious, _) => {
+                self.find_step(shortcut == Shortcut::FindNext)?
+            }
+            (Shortcut::ZoomIn | Shortcut::ZoomOut | Shortcut::ZoomReset, _) => {
+                if let Some(tab) = self.page_active() {
+                    let step = match shortcut {
+                        Shortcut::ZoomIn => Zoom::In,
+                        Shortcut::ZoomOut => Zoom::Out,
+                        _ => Zoom::Reset,
+                    };
+                    self.browser.engine().zoom(tab, step)?;
+                }
+            }
+            (Shortcut::Print, _) => {
+                if let Some(tab) = self.page_active() {
+                    self.browser.engine().print(tab)?;
+                }
             }
             (Shortcut::NextTab, _) => self.cycle(1),
             (Shortcut::PreviousTab, _) => self.cycle(-1),
@@ -2410,6 +2668,13 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         shown: None,
         tab: None,
     });
+    // Over the page but under the pages that cover it whole.
+    let find_bar = OverlayPage::create(&window).map(|page| FindBar {
+        page,
+        q: String::new(),
+        tab: None,
+        shown: None,
+    });
     // Under the command bar, so Ctrl+K works over the downloads page.
     let downloads_page =
         OverlayPage::create(&window).map(|page| DownloadsPage { page, shown: None });
@@ -2474,6 +2739,8 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         library_page,
         settings_page,
         new_tab_page,
+        find_bar,
+        closed_tabs: Vec::new(),
         sleep_after: settings::get().sleep_after,
         downloads,
         close_warning: Cell::new(None),

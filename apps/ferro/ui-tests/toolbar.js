@@ -74,6 +74,12 @@ const prompt = (o = {}) => ({ id: 7, site: 'meet.example', text: 'use your camer
   check('close msg', JSON.stringify(sent.pop()) === JSON.stringify({ cmd: 'close_warning', close: true }));
   await p.click('#closewarn-keep');
   check('keep msg', JSON.stringify(sent.pop()) === JSON.stringify({ cmd: 'close_warning', close: false }));
+  await p.evaluate((s) => rb.render(s), state({ zoom: 100 }));
+  check('no zoom pill at 100%', !(await p.locator('#zoom').isVisible()));
+  await p.evaluate((s) => rb.render(s), state({ zoom: 125 }));
+  check('zoom pill shows the level', await p.locator('#zoom').isVisible() && await p.locator('#zoom').textContent() === '125%');
+  await p.click('#zoom');
+  check('zoom pill resets', JSON.stringify(sent.pop()) === JSON.stringify({ cmd: 'zoom', step: 'reset' }));
   await p.evaluate((s) => rb.render(s), state());
   check('warning gone', !(await p.locator('#closewarn').isVisible()) && await p.locator('#address').isVisible());
   await p.screenshot({ path: process.env.SHOT || '/dev/null' }).catch(() => {});

@@ -28,6 +28,13 @@ fn forced() -> [(&'static str, Value); 4] {
     ]
 }
 
+/// Preferences Chromium keeps that name sites the user visited, removed at
+/// every start and after Chromium has shut down (see `write`):
+/// - `partition.per_host_zoom_levels`: each site's zoom (Ctrl+=). Ferro
+///   remembers zoom per site while it runs, in Chromium's memory; on disk
+///   it would be a plaintext list of sites (ADR 0009).
+const FORGOTTEN: [&str; 1] = ["partition.per_host_zoom_levels"];
+
 /// `prefs` (the file's JSON, or empty) with the forced preferences set,
 /// everything else kept. `None` if `prefs` is not a JSON object: then the
 /// file is left alone, and Chromium deals with it.
@@ -46,6 +53,9 @@ pub fn apply(prefs: &str, downloads: &str) -> Option<String> {
     root.as_object()?;
     for (path, value) in forced() {
         set(&mut root, path, value);
+    }
+    for path in FORGOTTEN {
+        remove(&mut root, path);
     }
     set(&mut root, "download.default_directory", json!(downloads));
     for path in ["savefile.default_directory", "selectfile.last_directory"] {
@@ -76,6 +86,16 @@ fn set(root: &mut Value, path: &str, value: Value) {
         node = map
             .entry(key.to_owned())
             .or_insert_with(|| Value::Object(Map::new()));
+    }
+}
+
+fn remove(root: &mut Value, path: &str) {
+    let Some((parent, key)) = path.rsplit_once('.') else {
+        return;
+    };
+    let pointer = format!("/{}", parent.replace('.', "/"));
+    if let Some(map) = root.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+        map.remove(key);
     }
 }
 
@@ -163,6 +183,19 @@ mod tests {
         assert_eq!(v["download"]["default_directory"], json!("/d"));
         assert_eq!(v["savefile"]["default_directory"], json!("/d"));
         assert_eq!(v["selectfile"]["last_directory"], json!("/d"));
+    }
+
+    #[test]
+    fn forgets_site_zoom_levels() {
+        let out = apply(
+            r#"{"partition":{"per_host_zoom_levels":{"x":{"a.example":{"zoom_level":0.5}}},"other":1}}"#,
+            "/d",
+        )
+        .unwrap();
+        assert!(!out.contains("a.example"));
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["partition"]["other"], json!(1));
+        assert!(v["partition"].get("per_host_zoom_levels").is_none());
     }
 
     #[test]

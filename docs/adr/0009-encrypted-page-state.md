@@ -53,3 +53,4 @@ Snapshots (ADR 0005) and saved back/forward history (ADR 0008) were kept only in
   - text typed into a live tab is lost in a crash (see above);
   - copies left behind by the filesystem (SSD wear levelling, backups of the profile) hold ciphertext only, but the tab list in them is readable;
   - there are no private windows yet. When they arrive, they must never reach the session.
+- Page zoom: Chromium saves each site's zoom in the profile's plaintext `Preferences` (`partition.per_host_zoom_levels`), a list of sites visited. Ferro keeps zoom per site only while it runs and removes that entry before Chromium starts and again after it shuts down. Chromium may write the file while Ferro runs, so a crash can leave the list there until the next start.
