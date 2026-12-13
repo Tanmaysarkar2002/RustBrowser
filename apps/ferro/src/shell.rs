@@ -5,6 +5,7 @@ use crate::downloads::DownloadStore;
 use crate::library::Library;
 use crate::palette::{self, Action, Cmd};
 use crate::scenario::Scenario;
+use crate::settings;
 use crate::ui::{self, UiCommand, UiGroup, UiMemory, UiState, UiTab, UiWorkspace};
 use cef::*;
 use rb_browser::Browser;
@@ -32,6 +33,7 @@ const TOOLBAR_HTML: &str = include_str!("ui/toolbar.html");
 const PALETTE_HTML: &str = include_str!("ui/palette.html");
 const DOWNLOADS_HTML: &str = include_str!("ui/downloads.html");
 const LIBRARY_HTML: &str = include_str!("ui/library.html");
+const SETTINGS_HTML: &str = include_str!("ui/settings.html");
 const PALETTE_WIDTH: i32 = 620;
 /// Gap between the toolbar and the command bar.
 const PALETTE_TOP: i32 = 28;
@@ -150,6 +152,11 @@ struct Shell {
     downloads_page: Option<DownloadsPage>,
     /// History and bookmarks (Ctrl+H, Ctrl+Shift+O): like the downloads page.
     library_page: Option<LibraryPage>,
+    /// The Settings page (Ctrl+,, the logo's menu, the command bar).
+    settings_page: Option<SettingsPage>,
+    /// The sleep timing from Settings that this window's policy follows;
+    /// another window may change it.
+    sleep_after: settings::SleepAfter,
     /// This window's downloads and their history.
     downloads: DownloadStore,
     /// The window was asked to close with downloads running: the toolbar
@@ -257,6 +264,13 @@ struct LibraryPage {
     shown: Option<(u64, ui::LibraryView, String)>,
 }
 
+/// The Settings page.
+struct SettingsPage {
+    page: OverlayPage,
+    /// The state it shows; `None` sends the next state whatever it is.
+    shown: Option<String>,
+}
+
 /// What a user command can fail with. Logged, not shown.
 type CmdResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -293,47 +307,15 @@ thread_local! {
     static NEXT_WINDOW: Cell<WindowKey> = const { Cell::new(0) };
     /// The tick loop is running (it serves every window).
     static TICKING: Cell<bool> = const { Cell::new(false) };
-    /// Ferro's own settings file (next to the session), if any.
-    static SETTINGS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-}
-
-/// Ferro's settings, apart from the session: one JSON object.
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-struct FerroSettings {
-    /// Show the save dialog for each download.
-    #[serde(default)]
-    ask_where_to_save: bool,
-}
-
-fn load_settings(path: &std::path::Path) -> FerroSettings {
-    match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-            warn!(error = %e, "ignoring a damaged settings file");
-            FerroSettings::default()
-        }),
-        Err(_) => FerroSettings::default(),
-    }
 }
 
 fn ask_where_to_save() -> bool {
-    SETTINGS
-        .with(|s| s.borrow().as_deref().map(load_settings))
-        .unwrap_or_default()
-        .ask_where_to_save
+    settings::get().ask_where_to_save
 }
 
 fn set_ask_where_to_save(on: bool) {
     CefEngine::set_ask_where_to_save(on);
-    SETTINGS.with(|s| {
-        if let Some(path) = s.borrow().as_deref() {
-            let mut settings = load_settings(path);
-            settings.ask_where_to_save = on;
-            let json = serde_json::to_string_pretty(&settings).unwrap_or_default();
-            if let Err(e) = std::fs::write(path, json) {
-                warn!(error = %e, "could not save settings");
-            }
-        }
-    });
+    settings::update(|s| s.ask_where_to_save = on);
 }
 
 /// Run Ferro, or the CEF subprocess this process was started as. Returns
@@ -428,11 +410,13 @@ fn read_config(cmd_line: &CommandLine) -> Config {
                 PathBuf::from(custom)
             })
         };
-    if let Some(dir) = session.as_deref().and_then(std::path::Path::parent) {
-        let path = dir.join("settings.json");
-        CefEngine::set_ask_where_to_save(load_settings(&path).ask_where_to_save);
-        SETTINGS.with(|s| *s.borrow_mut() = Some(path));
-    }
+    let prefs = settings::init(
+        session
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|dir| dir.join("settings.json")),
+    );
+    CefEngine::set_ask_where_to_save(prefs.ask_where_to_save);
     let page_state_key = match &session {
         Some(path) if cmd_line.has_switch(Some(&CefString::from("no-page-state"))) == 0 => {
             let keychain = rb_vault::OsKeychain::for_profile(&path.to_string_lossy());
@@ -458,7 +442,8 @@ fn read_config(cmd_line: &CommandLine) -> Config {
     let scenario_out = Some(switch(cmd_line, "scenario-out"))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "scenario-report.md".into());
-    let mut policy = Policy::default();
+    // The command line overrides the Settings page, for testing.
+    let mut policy = prefs.sleep_after.apply(&Policy::default());
     let number = |name: &str| switch(cmd_line, name).parse::<u64>().ok();
     if let Some(secs) = number("freeze-after") {
         policy.freeze_after = Millis::from_secs(secs);
@@ -798,6 +783,9 @@ impl Shell {
         if let Some(p) = &self.library_page {
             p.page.overlay.set_bounds(Some(&page));
         }
+        if let Some(p) = &self.settings_page {
+            p.page.overlay.set_bounds(Some(&page));
+        }
     }
 
     /// Move the corner masks onto the cards' corners.
@@ -985,6 +973,7 @@ impl Shell {
             Cmd::Downloads => Shortcut::Downloads,
             Cmd::History => Shortcut::History,
             Cmd::Bookmarks => Shortcut::Bookmarks,
+            Cmd::Settings => Shortcut::Settings,
             Cmd::ToggleBookmark => Shortcut::Bookmark,
             Cmd::Back => Shortcut::Back,
             Cmd::Forward => Shortcut::Forward,
@@ -1034,6 +1023,8 @@ impl Shell {
         self.push_ui(&live);
         self.push_downloads_page();
         self.push_library_page();
+        self.follow_settings();
+        self.push_settings_page();
     }
 
     /// Fold the engine's downloads into the history, and save it when one
@@ -1083,6 +1074,7 @@ impl Shell {
     fn open_downloads_page(&mut self) {
         self.close_palette(false);
         self.close_library_page(false);
+        self.close_settings_page(false);
         let bounds = self.page_rect();
         let Some(p) = self.downloads_page.as_mut() else {
             return;
@@ -1136,6 +1128,7 @@ impl Shell {
         if self.downloads_page.as_mut().is_some_and(|p| p.page.hide()) {
             debug!("downloads page closed for the library");
         }
+        self.close_settings_page(false);
         let bounds = self.page_rect();
         let Some(p) = self.library_page.as_mut() else {
             return;
@@ -1156,6 +1149,107 @@ impl Shell {
         if self.library_page.as_mut().is_some_and(|p| p.page.hide()) && refocus {
             self.focus_active();
         }
+    }
+
+    /// Follow a sleep timing chosen in Settings (here or in another window).
+    /// Until it changes, the policy keeps any command-line override.
+    fn follow_settings(&mut self) {
+        let wanted = settings::get().sleep_after;
+        if wanted != self.sleep_after {
+            let policy = wanted.apply(self.browser.policy());
+            self.browser.set_policy(policy);
+            self.sleep_after = wanted;
+            info!(?wanted, "tab sleep timing changed");
+        }
+    }
+
+    /// Send the Settings page its state if it is open and changed.
+    fn push_settings_page(&mut self) {
+        let Some(p) = &self.settings_page else {
+            return;
+        };
+        if !p.page.open {
+            return;
+        }
+        let prefs = settings::get();
+        let state = ui::UiSettingsPage {
+            private: self.private,
+            search_engine: prefs.search_engine,
+            engines: ui::UiChoice::list(&settings::SearchEngine::ALL, settings::SearchEngine::name),
+            sleep_after: prefs.sleep_after,
+            sleep_choices: ui::UiChoice::list(
+                &settings::SleepAfter::ALL,
+                settings::SleepAfter::name,
+            ),
+            ask_where: prefs.ask_where_to_save,
+            saved: crate::library::with(|l| l.saved()),
+            shields: self.shields,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            chromium: format!(
+                "{}.{}.{}.{}",
+                sys::CHROME_VERSION_MAJOR,
+                sys::CHROME_VERSION_MINOR,
+                sys::CHROME_VERSION_BUILD,
+                sys::CHROME_VERSION_PATCH
+            ),
+        };
+        let json = serde_json::to_string(&state).unwrap_or_default();
+        if p.shown.as_ref() == Some(&json) {
+            return;
+        }
+        p.page.run(&format!("window.rb && rb.render({json});"));
+        if let Some(p) = self.settings_page.as_mut() {
+            p.shown = Some(json);
+        }
+    }
+
+    fn toggle_settings_page(&mut self) {
+        match self.settings_page.as_ref().map(|p| p.page.open) {
+            Some(true) => self.close_settings_page(true),
+            Some(false) => self.open_settings_page(),
+            None => {}
+        }
+    }
+
+    fn open_settings_page(&mut self) {
+        self.close_palette(false);
+        self.close_library_page(false);
+        if self.downloads_page.as_mut().is_some_and(|p| p.page.hide()) {
+            debug!("downloads page closed for settings");
+        }
+        let bounds = self.page_rect();
+        let Some(p) = self.settings_page.as_mut() else {
+            return;
+        };
+        p.page.show(&bounds);
+        p.shown = None;
+        self.push_settings_page();
+        if let Some(p) = &self.settings_page {
+            p.page.run("rb.open()");
+        }
+    }
+
+    fn close_settings_page(&mut self, refocus: bool) {
+        if self.settings_page.as_mut().is_some_and(|p| p.page.hide()) && refocus {
+            self.focus_active();
+        }
+    }
+
+    /// Clear what the Settings page ticked, in this window's profile.
+    fn clear_data(&mut self, history: bool, downloads: bool, cookies: bool, cache: bool) {
+        if history && !self.private {
+            crate::library::with(Library::clear_history);
+        }
+        if downloads {
+            for cef in self.downloads.clear() {
+                self.browser.engine().remove_download(cef);
+            }
+            self.downloads.save_if_dirty();
+        }
+        if (cookies || cache) && !self.browser.engine().clear_site_data(cookies, cache) {
+            warn!("could not clear cookies or the cache");
+        }
+        info!(history, downloads, cookies, cache, "browsing data cleared");
     }
 
     /// Bookmark the active page, or remove its bookmark.
@@ -1359,6 +1453,7 @@ impl Shell {
             (2, "ferro-palette", PALETTE_HTML),
             (3, "ferro-downloads", DOWNLOADS_HTML),
             (4, "ferro-library", LIBRARY_HTML),
+            (5, "ferro-settings", SETTINGS_HTML),
         ] {
             let html = serde_json::to_string(&html.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX))
                 .unwrap_or_default();
@@ -1395,6 +1490,10 @@ impl Shell {
                 p.page.attach(view)
             }),
             "ferro-library" => self.library_page.as_mut().is_some_and(|p| {
+                p.shown = None;
+                p.page.attach(view)
+            }),
+            "ferro-settings" => self.settings_page.as_mut().is_some_and(|p| {
                 p.shown = None;
                 p.page.attach(view)
             }),
@@ -1513,6 +1612,21 @@ impl Shell {
                 crate::library::with(|l| l.rename_bookmark(id, &title));
             }
             UiCommand::AskWhereToSave { on } => set_ask_where_to_save(on),
+            UiCommand::Settings => self.toggle_settings_page(),
+            UiCommand::SettingsClose => self.close_settings_page(true),
+            UiCommand::SetSearchEngine { engine } => {
+                settings::update(|s| s.search_engine = engine);
+            }
+            UiCommand::SetSleepAfter { after } => {
+                settings::update(|s| s.sleep_after = after);
+                self.follow_settings();
+            }
+            UiCommand::ClearData {
+                history,
+                downloads,
+                cookies,
+                cache,
+            } => self.clear_data(history, downloads, cookies, cache),
             UiCommand::CloseWarning { close } => {
                 self.close_warning.set(None);
                 if close {
@@ -1754,6 +1868,7 @@ impl Shell {
             (Shortcut::Bookmark, _) => self.toggle_bookmark(),
             (Shortcut::History, _) => self.toggle_library_page(ui::LibraryView::History),
             (Shortcut::Bookmarks, _) => self.toggle_library_page(ui::LibraryView::Bookmarks),
+            (Shortcut::Settings, _) => self.toggle_settings_page(),
             (Shortcut::DevTools, Some(id)) => {
                 let open = self.browser.engine_mut().toggle_devtools(id)?;
                 info!(tab = %id, open, "devtools");
@@ -2190,6 +2305,7 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         q: String::new(),
         shown: None,
     });
+    let settings_page = OverlayPage::create(&window).map(|page| SettingsPage { page, shown: None });
     // A windowed CEF view cannot be transparent (only off-screen rendering
     // can), so the command bar's rounded corners get their backdrop from
     // `poll_backdrop`.
@@ -2243,6 +2359,8 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         palette,
         downloads_page,
         library_page,
+        settings_page,
+        sleep_after: settings::get().sleep_after,
         downloads,
         close_warning: Cell::new(None),
         corners,

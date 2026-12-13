@@ -67,6 +67,7 @@ Tick each one, and note anything that looks different from Linux.
    - Ctrl+K command bar, Ctrl+J downloads, Ctrl+H history, Ctrl+D bookmark, Ctrl+Shift+O bookmarks;
    - Ctrl+Shift+N private window, F12 DevTools.
    - clicking or right-clicking the logo at the top of the sidebar opens a menu with the same commands; History in it opens the history page.
+   - Ctrl+, opens Settings. Choosing another search engine changes where an address-bar search goes, and **Clear data** with Cookies ticked signs you out of sites (it must not crash).
 5. **Restart:**
    - quit with tabs open, typing in a form field on one of them;
    - start again: the tabs, the typed text, the history and the bookmarks come back.

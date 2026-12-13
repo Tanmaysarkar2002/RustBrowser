@@ -79,6 +79,8 @@ pub enum Shortcut {
     /// Open or close the history (Ctrl+H) or the bookmarks (Ctrl+Shift+O).
     History,
     Bookmarks,
+    /// Open or close the Settings page (Ctrl+,).
+    Settings,
 }
 
 /// Which window a `Shared` belongs to; passed to its callbacks.
@@ -377,6 +379,35 @@ impl CefEngine {
     /// Forget this window's permission decisions for sites on `host`.
     pub fn forget_permissions(&self, host: &str) -> usize {
         requests::forget_site(self.shared.window, host)
+    }
+
+    /// Delete the cookies and/or the HTTP cache of this window's profile
+    /// (the saved one, or a private window's in-memory one). Both run in
+    /// the background. False if CEF refused.
+    pub fn clear_site_data(&self, cookies: bool, cache: bool) -> bool {
+        let Some(context) = self
+            .request_context
+            .clone()
+            .or_else(request_context_get_global_context)
+        else {
+            return false;
+        };
+        // Real callbacks, though CEF calls them optional: CEF 158 crashes
+        // when the cache or cookies are cleared without one.
+        let mut ok = true;
+        if cookies {
+            ok &= context.cookie_manager(None).is_some_and(|m| {
+                // No URL and no name: every cookie.
+                let mut done = CookiesDeleted::new();
+                let deleted = m.delete_cookies(None, None, Some(&mut done)) != 0;
+                m.flush_store(Some(&mut ClearDone::new("cookie store flushed")));
+                deleted
+            });
+        }
+        if cache {
+            context.clear_http_cache(Some(&mut ClearDone::new("HTTP cache cleared")));
+        }
+        ok
     }
 
     /// The window's tabs use an in-memory profile.
@@ -1145,6 +1176,29 @@ impl Engine for CefEngine {
 
 // CDP results (fire-and-forget commands: failures only show up here) and
 // events (audible detection).
+// Logs that a clearing step finished.
+wrap_completion_callback! {
+    struct ClearDone {
+        what: &'static str,
+    }
+
+    impl CompletionCallback {
+        fn on_complete(&self) {
+            debug!(what = self.what, "done");
+        }
+    }
+}
+
+wrap_delete_cookies_callback! {
+    struct CookiesDeleted;
+
+    impl DeleteCookiesCallback {
+        fn on_complete(&self, num_deleted: ::std::os::raw::c_int) {
+            debug!(num_deleted, "cookies deleted");
+        }
+    }
+}
+
 wrap_dev_tools_message_observer! {
     struct CdpObserver {
         tab: TabId,
@@ -1774,6 +1828,7 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
         (0x44, false) => Some(Shortcut::Bookmark),     // D
         (0x48, false) => Some(Shortcut::History),      // H
         (0x4F, true) => Some(Shortcut::Bookmarks),     // Shift+O
+        (0xBC, false) => Some(Shortcut::Settings),     // , (VK_OEM_COMMA)
         (0x21, true) => Some(Shortcut::MoveTabUp),     // Shift+PageUp
         (0x22, true) => Some(Shortcut::MoveTabDown),   // Shift+PageDown
         (0x39, false) => Some(Shortcut::Workspace(None)), // 9
@@ -1793,6 +1848,15 @@ mod tests {
             Some(Shortcut::CommandBar)
         );
         assert_eq!(shortcut_for(0, 0x4B), None, "plain K is typing");
+    }
+
+    #[test]
+    fn settings_shortcut() {
+        assert_eq!(
+            shortcut_for(EVENTFLAG_CONTROL_DOWN, 0xBC),
+            Some(Shortcut::Settings)
+        );
+        assert_eq!(shortcut_for(0, 0xBC), None, "a plain comma is typing");
     }
 
     #[test]

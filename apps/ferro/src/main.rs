@@ -18,6 +18,8 @@
 //! Ctrl+Shift+N private window: in-memory profile, nothing saved
 //! Ctrl+J downloads page: search, pause, resume, retry; the history is saved encrypted
 //! Ctrl+H history · Ctrl+Shift+O bookmarks · Ctrl+D bookmark this page (saved encrypted)
+//! Ctrl+, settings: search engine, tab sleep timing, downloads, clear browsing data
+//! The logo at the top of the sidebar opens a menu with all of these.
 //! Permission requests (camera, microphone, location...) are asked in the toolbar.
 //! ```
 //!

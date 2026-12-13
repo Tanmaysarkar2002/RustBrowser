@@ -321,6 +321,16 @@ impl<E: Engine> Browser<E> {
         applied
     }
 
+    /// The lifecycle policy in force.
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    /// Change the lifecycle policy (the Settings page); the next tick uses it.
+    pub fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
+    }
+
     /// Freeze every hidden tab now, regardless of timers (the "sleep other
     /// tabs" command). Never discards, and still honours every exemption.
     pub fn sleep_hidden_tabs(&mut self, now: Millis) -> usize {

@@ -156,12 +156,16 @@ const state = (o = {}) => ({
     .every((l) => menuLabels.some((t) => t.startsWith(l))));
   check('menu shows shortcuts', (await p.locator('#menu button', { hasText: 'History' }).locator('.hint').textContent()) === 'Ctrl H');
   check('menu focus on first item', await p.evaluate(() => document.activeElement.textContent.startsWith('New tab')));
+  check('menu ends with Settings', (await p.locator('#menu button').last().textContent()).startsWith('Settings'));
   await p.locator('#menu button', { hasText: 'History' }).click();
   check('history msg', last() === JSON.stringify({ cmd: 'library', view: 'history' }));
   check('menu closes after a choice', !(await p.locator('#menu').isVisible()));
   await p.click('#main-menu');
   await p.locator('#menu button', { hasText: 'Private window' }).click();
   check('private window msg', last() === JSON.stringify({ cmd: 'new_private_window' }));
+  await p.click('#main-menu');
+  await p.locator('#menu button', { hasText: 'Settings' }).click();
+  check('settings msg', last() === JSON.stringify({ cmd: 'settings' }));
   await p.evaluate((s) => rb.render(s), state({ bookmarked: null, active: null }));
   await p.click('#main-menu');
   const plain = await p.locator('#menu button').allTextContents();

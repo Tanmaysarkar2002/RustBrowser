@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>Settings</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ground: #E9E8E4; --surface: #FFFFFF; --line: #ECEAE5; --ink: #2A2A28; --ink-2: #5F5E5A; --ink-3: #A3A19B;
+    --accent: #3B5BDB; --accent-ink: #2B44A8; --accent-soft: #E9EDFB; --danger: #B3372B; --danger-soft: #FBECEA; --ok: #2F7D4F;
+  }
+  body.private { --ground: #E4E0EE; --accent: #6741D9; --accent-ink: #5032B0; --accent-soft: #ECE6FA; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ground); }
+  body { font: 13px/1.45 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); }
+  /* The page card, with the same rounded corners as the tab it covers. */
+  .page { height: 100%; background: var(--surface); border-radius: 10px; overflow-y: auto; }
+  .inner { max-width: 680px; margin: 0 auto; padding: 28px 32px 48px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+  h1 { flex: 1; margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+  h2 { margin: 28px 2px 10px; font-size: 12px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
+  button, select, input { font: inherit; color: inherit; }
+  button { border: 0; background: none; cursor: pointer; }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  .close { flex: none; width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--ink-2); }
+  .close:hover { background: #F2F1EE; }
+  .card { border: 1px solid var(--line); border-radius: 12px; }
+  .setting { display: flex; align-items: center; gap: 24px; padding: 14px 16px; }
+  .setting + .setting { border-top: 1px solid var(--line); }
+  .text { flex: 1; min-width: 0; }
+  .label { font-size: 14px; font-weight: 550; }
+  .help { margin-top: 2px; font-size: 12.5px; color: var(--ink-2); }
+  select { flex: none; height: 34px; min-width: 200px; padding: 0 30px 0 10px; border: 1px solid #DEDCD6; border-radius: 8px; background: var(--surface); font-size: 13.5px; cursor: pointer;
+    appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235F5E5A' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 10px center; }
+  select:hover { border-color: #CFCCC5; }
+  /* A switch: a checkbox drawn as a track and a knob. */
+  .switch { flex: none; position: relative; width: 38px; height: 22px; margin: 0; appearance: none; border-radius: 999px; background: #D9D7D1; cursor: pointer; transition: background .15s; }
+  .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .15s; }
+  .switch:checked { background: var(--accent); }
+  .switch:checked::after { transform: translateX(16px); }
+  .status { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 550; }
+  .status::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
+  .status.on { color: var(--ok); }
+  .status.on::before { background: var(--ok); }
+  .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; padding: 4px 16px 6px; }
+  .check { display: flex; align-items: flex-start; gap: 10px; padding: 8px 6px; border-radius: 8px; cursor: pointer; }
+  .check:hover { background: #F8F7F5; }
+  .check input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); cursor: pointer; }
+  .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 52px; padding: 8px 16px 12px; }
+  .actions .msg { flex: 1; font-size: 13px; color: var(--ink-2); }
+  .actions .msg.done { color: var(--ok); font-weight: 550; }
+  .btn { height: 34px; padding: 0 14px; border-radius: 8px; font-weight: 600; }
+  .btn.primary { background: var(--danger); color: #fff; }
+  .btn.primary:hover { background: #9C2E23; }
+  .btn.primary:disabled { background: #E3C9C5; cursor: default; }
+  .btn.quiet { color: var(--ink-2); }
+  .btn.quiet:hover { background: #F2F1EE; }
+  .note { padding: 14px 16px; font-size: 13px; color: var(--ink-2); }
+  .about { display: flex; align-items: center; gap: 14px; padding: 16px; }
+  .about .logo { flex: none; }
+  .about .name { font-size: 15px; font-weight: 700; }
+  .about .meta { font-size: 12.5px; color: var(--ink-2); }
+</style>
+</head>
+<body>
+<div class="page" id="page">
+  <div class="inner">
+    <header>
+      <h1>Settings</h1>
+      <button class="close" id="close" aria-label="Close" title="Close (Esc)">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+
+    <h2 id="h-search">Search</h2>
+    <div class="card" role="group" aria-labelledby="h-search">
+      <div class="setting">
+        <div class="text">
+          <label class="label" for="engine">Search engine</label>
+          <div class="help">Used when what you type in the address bar or the command bar is not an address.</div>
+        </div>
+        <select id="engine"></select>
+      </div>
+    </div>
+
+    <h2 id="h-tabs">Tabs and memory</h2>
+    <div class="card" role="group" aria-labelledby="h-tabs">
+      <div class="setting">
+        <div class="text">
+          <label class="label" for="sleep">Put background tabs to sleep</label>
+          <div class="help">A sleeping tab uses almost no memory. It keeps its place, its scroll position and what you typed, and wakes when you open it. When memory runs low, Ferro puts tabs to sleep sooner.</div>
+        </div>
+        <select id="sleep"></select>
+      </div>
+    </div>
+
+    <h2 id="h-downloads">Downloads</h2>
+    <div class="card" role="group" aria-labelledby="h-downloads">
+      <div class="setting">
+        <div class="text">
+          <label class="label" for="ask">Ask where to save each file</label>
+          <div class="help">Otherwise files go to your Downloads folder.</div>
+        </div>
+        <input type="checkbox" class="switch" id="ask" role="switch">
+      </div>
+    </div>
+
+    <h2 id="h-privacy">Privacy</h2>
+    <div class="card" role="group" aria-labelledby="h-privacy">
+      <div class="setting">
+        <div class="text">
+          <div class="label">Ad and tracker blocking</div>
+          <div class="help" id="shields-help"></div>
+        </div>
+        <span class="status" id="shields"></span>
+      </div>
+      <div class="setting">
+        <div class="text">
+          <div class="label">Saved on this device</div>
+          <div class="help" id="saved-help"></div>
+        </div>
+      </div>
+    </div>
+
+    <h2 id="h-clear">Clear browsing data</h2>
+    <div class="card" id="clear-card" role="group" aria-labelledby="h-clear">
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="c-history" checked><span><span class="label">History</span><div class="help">Pages you visited</div></span></label>
+        <label class="check"><input type="checkbox" id="c-downloads"><span><span class="label">Download history</span><div class="help">The list of downloads; the files stay</div></span></label>
+        <label class="check"><input type="checkbox" id="c-cookies"><span><span class="label">Cookies</span><div class="help">Signs you out of most sites</div></span></label>
+        <label class="check"><input type="checkbox" id="c-cache" checked><span><span class="label">Cached images and files</span><div class="help">Sites may load more slowly next time</div></span></label>
+      </div>
+      <div class="actions">
+        <span class="msg" id="clear-msg" role="status"></span>
+        <button class="btn quiet" id="clear-no" hidden>Cancel</button>
+        <button class="btn primary" id="clear">Clear data</button>
+      </div>
+    </div>
+    <div class="card note" id="clear-private" hidden>Nothing from a private window is saved: it is all forgotten when the window closes.</div>
+
+    <h2 id="h-about">About</h2>
+    <div class="card about" role="group" aria-labelledby="h-about">
+      <svg class="logo" aria-hidden="true" width="44" height="44" viewBox="0 0 256 256"><defs><clipPath id="ferro-tile"><rect x="8" y="8" width="240" height="240" rx="64"/></clipPath><filter id="ferro-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="32"/></filter></defs><g clip-path="url(#ferro-tile)"><rect width="256" height="256" fill="#1C1A24"/><g filter="url(#ferro-glow)"><circle cx="70" cy="220" r="96" fill="#FF6A1A"/><circle cx="40" cy="250" r="60" fill="#FFD36B"/><circle cx="220" cy="40" r="80" fill="#4B3FB8"/><circle cx="200" cy="210" r="60" fill="#C2185B" opacity=".7"/></g></g><path fill="#FFFFFF" d="M72.1 160H88.9V127H126V113H88.9V93H128.7V78.5H72.1ZM159.2 161.3C173.2 161.3 184.3 153.3 186.5 141.8H171.7C170.3 146.3 165.9 149.2 159.7 149.2C151.2 149.2 146.3 143.7 146 135.2H187.1V130.9C187.1 113.2 175.6 100.9 158.6 100.9C142.1 100.9 130.3 113.6 130.3 131.2C130.3 148.7 141.7 161.3 159.2 161.3ZM146.1 124.9C147 117.7 151.7 113.2 158.9 113.2C166.2 113.2 171 117.7 171.9 124.9Z"/><path id="ferro-number" fill="#FFFFFF" fill-opacity=".75" d="M176.1 66H191V62.7H181.5V62.6L185.3 58.7C189.6 54.6 190.7 52.6 190.7 50.2C190.7 46.6 187.7 43.9 183.3 43.9C179 43.9 176 46.6 176 50.7H179.7C179.7 48.5 181.1 47.1 183.3 47.1C185.4 47.1 186.9 48.3 186.9 50.4C186.9 52.2 185.8 53.6 183.7 55.7L176.1 63.2ZM202.6 66.3C207.3 66.3 210.5 63.1 210.5 58.8C210.5 54.6 207.5 51.7 203.7 51.7C201.4 51.7 199.3 52.8 198.3 54.7H198.1C198.1 50.1 199.8 47.3 202.9 47.3C204.8 47.3 206 48.4 206.4 50H210.3C209.8 46.5 206.9 43.9 202.9 43.9C197.6 43.9 194.3 48.3 194.3 55.7C194.3 63.7 198.5 66.3 202.6 66.3ZM202.6 63.1C200.3 63.1 198.6 61.2 198.6 58.9C198.6 56.6 200.4 54.7 202.7 54.7C205 54.7 206.7 56.5 206.7 58.9C206.7 61.3 204.9 63.1 202.6 63.1Z"/></svg>
+      <div>
+        <div class="name" id="version">Ferro</div>
+        <div class="meta" id="chromium"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const PREFIX = '%RB_UI_PREFIX%';
+  const send = (msg) => console.debug(PREFIX + JSON.stringify(msg));
+  const $ = (id) => document.getElementById(id);
+  let state = null;
+  let confirming = false;
+  let doneTimer = 0;
+
+  const KINDS = ['history', 'downloads', 'cookies', 'cache'];
+  const ticked = () => KINDS.filter((k) => $('c-' + k).checked && !$('c-' + k).disabled);
+
+  // Fill a <select> with choices, keeping it as is when nothing changed.
+  function options(select, choices, value) {
+    const key = choices.map((c) => c.id + '=' + c.name).join('|');
+    if (select.dataset.key !== key) {
+      select.textContent = '';
+      for (const c of choices) {
+        const o = document.createElement('option');
+        o.value = c.id;
+        o.textContent = c.name;
+        select.append(o);
+      }
+      select.dataset.key = key;
+    }
+    select.value = value;
+  }
+
+  function drawClear() {
+    const any = ticked().length > 0;
+    $('clear').disabled = !any && !confirming;
+    $('clear').textContent = confirming ? 'Clear' : 'Clear data';
+    $('clear-no').hidden = !confirming;
+    const msg = $('clear-msg');
+    if (confirming) {
+      msg.className = 'msg';
+      msg.textContent = 'Clear what is ticked? This cannot be undone.';
+    } else if (!msg.classList.contains('done')) {
+      msg.textContent = '';
+    }
+  }
+
+  function draw() {
+    if (!state) return;
+    const s = state;
+    document.body.classList.toggle('private', !!s.private);
+    options($('engine'), s.engines, s.search_engine);
+    options($('sleep'), s.sleep_choices, s.sleep_after);
+    $('ask').checked = !!s.ask_where;
+    $('shields').textContent = s.shields ? 'On' : 'Off';
+    $('shields').classList.toggle('on', !!s.shields);
+    $('shields-help').textContent = s.shields
+      ? 'Ads and trackers are blocked on every site. The shield in the toolbar counts what was blocked on the page.'
+      : 'No filter lists are loaded, so nothing is blocked. Start Ferro with --filter-lists (see the README).';
+    $('saved-help').textContent = s.private
+      ? 'This is a private window: nothing from it is saved.'
+      : s.saved
+        ? 'Your history, bookmarks, download history and open tabs are saved encrypted, with a key kept in your system keychain.'
+        : 'Your history and bookmarks are kept until Ferro closes (no keychain key, or saving is off).';
+    $('clear-card').hidden = !!s.private;
+    $('clear-private').hidden = !s.private;
+    $('version').textContent = 'Ferro ' + s.version;
+    $('chromium').textContent = 'Chromium ' + s.chromium + ' · sandboxed';
+    drawClear();
+  }
+
+  function done(text) {
+    const msg = $('clear-msg');
+    msg.className = 'msg done';
+    msg.textContent = text;
+    clearTimeout(doneTimer);
+    doneTimer = setTimeout(() => { msg.className = 'msg'; msg.textContent = ''; }, 4000);
+  }
+
+  window.rb = {
+    render(s) {
+      state = s;
+      draw();
+    },
+    open() {
+      confirming = false;
+      const msg = $('clear-msg');
+      msg.className = 'msg';
+      msg.textContent = '';
+      draw();
+      $('page').scrollTop = 0;
+      $('engine').focus();
+    },
+  };
+
+  $('engine').addEventListener('change', () => send({ cmd: 'set_search_engine', engine: $('engine').value }));
+  $('sleep').addEventListener('change', () => send({ cmd: 'set_sleep_after', after: $('sleep').value }));
+  $('ask').addEventListener('change', () => send({ cmd: 'ask_where_to_save', on: $('ask').checked }));
+  for (const k of KINDS) $('c-' + k).addEventListener('change', () => { confirming = false; drawClear(); });
+  $('clear').addEventListener('click', () => {
+    if (!confirming) {
+      if (!ticked().length) return;
+      confirming = true;
+      drawClear();
+      $('clear-no').focus();
+      return;
+    }
+    const msg = { cmd: 'clear_data' };
+    for (const k of KINDS) msg[k] = $('c-' + k).checked;
+    send(msg);
+    confirming = false;
+    done('Cleared.');
+    drawClear();
+    $('clear').focus();
+  });
+  $('clear-no').addEventListener('click', () => { confirming = false; drawClear(); $('clear').focus(); });
+  $('close').addEventListener('click', () => send({ cmd: 'settings_close' }));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (confirming) { confirming = false; drawClear(); $('clear').focus(); }
+      else send({ cmd: 'settings_close' });
+    }
+  });
+  draw();
+})();
+</script>
+</body>
+</html>

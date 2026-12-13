@@ -21,6 +21,8 @@ mod profile_prefs;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod scenario;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+mod settings;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod shell;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod ui;

@@ -5,13 +5,9 @@
 //! whenever it changes. UI → core: `UiCommand` JSON, sent over the channel in
 //! `rb_engine_cef::UI_MESSAGE_PREFIX`.
 
+use crate::settings::{SearchEngine, SleepAfter};
 use rb_core::TabState;
 use serde::{Deserialize, Serialize};
-
-/// Placeholder search provider for address-bar input that is not a URL.
-/// Which provider ships (and whether the user picks it on first run) is an
-/// open product decision.
-const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct UiState {
@@ -48,6 +44,48 @@ pub struct UiState {
     /// The active page is bookmarked; `None` when it cannot be (not a web
     /// page): the star hides.
     pub bookmarked: Option<bool>,
+}
+
+/// What the Settings page renders.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiSettingsPage {
+    /// A private window: clearing browsing data is the main window's job.
+    pub private: bool,
+    pub search_engine: SearchEngine,
+    pub engines: Vec<UiChoice>,
+    pub sleep_after: SleepAfter,
+    pub sleep_choices: Vec<UiChoice>,
+    pub ask_where: bool,
+    /// History, bookmarks and page state are saved (encrypted) on this
+    /// device; otherwise they last until Ferro closes.
+    pub saved: bool,
+    /// Ad and tracker blocking is on (filter lists loaded).
+    pub shields: bool,
+    pub version: String,
+    pub chromium: String,
+}
+
+/// One option of a setting: its value as the page sends it back, and its
+/// label.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiChoice {
+    pub id: String,
+    pub name: &'static str,
+}
+
+impl UiChoice {
+    /// The choices for `all`, with ids as serde writes the values.
+    pub fn list<T: Serialize + Copy>(all: &[T], name: impl Fn(T) -> &'static str) -> Vec<UiChoice> {
+        all.iter()
+            .map(|&v| UiChoice {
+                id: serde_json::to_value(v)
+                    .ok()
+                    .and_then(|j| j.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                name: name(v),
+            })
+            .collect()
+    }
 }
 
 /// What the library page renders.
@@ -377,6 +415,22 @@ pub enum UiCommand {
         id: u64,
         title: String,
     },
+    /// Open or close the Settings page.
+    Settings,
+    SettingsClose,
+    SetSearchEngine {
+        engine: SearchEngine,
+    },
+    SetSleepAfter {
+        after: SleepAfter,
+    },
+    /// Clear what is ticked, in this window's profile.
+    ClearData {
+        history: bool,
+        downloads: bool,
+        cookies: bool,
+        cache: bool,
+    },
 }
 
 /// The library page's two lists.
@@ -475,9 +529,11 @@ pub fn address(input: &str) -> Option<String> {
     Some(format!("{scheme}{text}"))
 }
 
-/// The search results URL for `text`.
+/// The search results URL for `text`, with the search engine chosen in
+/// Settings (DuckDuckGo by default).
 pub fn search_url(text: &str) -> String {
-    format!("{SEARCH_URL}{}", query_encode(text.trim()))
+    let prefix = crate::settings::get().search_engine.prefix();
+    format!("{prefix}{}", query_encode(text.trim()))
 }
 
 fn query_encode(text: &str) -> String {
@@ -698,6 +754,52 @@ mod tests {
         assert!(json.contains(r#""state":"active""#));
         // Titles are page-controlled; the page renders them with textContent.
         assert!(json.contains(r#""title":"</script><b>""#));
+    }
+
+    #[test]
+    fn settings_commands_parse() {
+        assert_eq!(
+            parse_command(r#"{"cmd":"settings"}"#).unwrap(),
+            UiCommand::Settings
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"set_search_engine","engine":"brave"}"#).unwrap(),
+            UiCommand::SetSearchEngine {
+                engine: SearchEngine::Brave
+            }
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"set_sleep_after","after":"never"}"#).unwrap(),
+            UiCommand::SetSleepAfter {
+                after: SleepAfter::Never
+            }
+        );
+        assert_eq!(
+            parse_command(
+                r#"{"cmd":"clear_data","history":true,"downloads":false,"cookies":true,"cache":false}"#
+            )
+            .unwrap(),
+            UiCommand::ClearData { history: true, downloads: false, cookies: true, cache: false }
+        );
+        assert!(parse_command(r#"{"cmd":"set_search_engine","engine":"altavista"}"#).is_err());
+    }
+
+    #[test]
+    fn choices_carry_the_values_the_page_sends_back() {
+        let engines = UiChoice::list(&SearchEngine::ALL, SearchEngine::name);
+        assert_eq!(
+            engines[0],
+            UiChoice {
+                id: "duckduckgo".into(),
+                name: "DuckDuckGo"
+            }
+        );
+        let sleep = UiChoice::list(&SleepAfter::ALL, SleepAfter::name);
+        assert_eq!(sleep.last().unwrap().id, "never");
+        for c in engines {
+            let json = format!(r#"{{"cmd":"set_search_engine","engine":"{}"}}"#, c.id);
+            assert!(parse_command(&json).is_ok(), "{json}");
+        }
     }
 
     #[test]

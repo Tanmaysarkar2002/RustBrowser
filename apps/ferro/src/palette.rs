@@ -107,6 +107,7 @@ pub enum Cmd {
     History,
     Bookmarks,
     ToggleBookmark,
+    Settings,
 }
 
 struct CommandSpec {
@@ -209,6 +210,12 @@ const COMMANDS: &[CommandSpec] = &[
         hint: "Ctrl ⇧ O",
     },
     CommandSpec {
+        cmd: Cmd::Settings,
+        key: "settings",
+        keywords: "preferences options search engine clear data cookies cache privacy sleep",
+        hint: "Ctrl ,",
+    },
+    CommandSpec {
         cmd: Cmd::ToggleBookmark,
         key: "bookmark",
         keywords: "star save favourite favorite",
@@ -261,6 +268,7 @@ impl CommandSpec {
             Cmd::Downloads => "Show downloads",
             Cmd::History => "Show history",
             Cmd::Bookmarks => "Show bookmarks",
+            Cmd::Settings => "Open settings",
             Cmd::ToggleBookmark if ctx.active_web => {
                 if ctx.active_bookmarked {
                     "Remove bookmark"
