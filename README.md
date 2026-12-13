@@ -10,6 +10,7 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 > - its own logo, Fe (Ferro is Italian for iron), on its windows and, on Windows, on `ferro.exe` ([`apps/ferro/assets`](apps/ferro/assets));
 > - workspaces and colour-coded, collapsible tab groups, with drag and drop ([ADR 0007](docs/adr/0007-groups-and-workspaces.md));
 > - session restore: tabs, pins and workspaces come back after a restart or crash, loading lazily ([ADR 0006](docs/adr/0006-session-file.md));
+> - a new-tab page: a search box (with the engine chosen in Settings), the sites you visit most and your newest bookmarks. It is one of Ferro's own pages laid over the blank tab, so it makes no network request and your history never reaches web content. A private window shows no history there;
 > - a URL bar, and a Ctrl+K command bar that searches open tabs, bookmarks and history, opens addresses and runs commands;
 > - browsing history (Ctrl+H) and bookmarks (Ctrl+D, Ctrl+Shift+O), saved encrypted. Chromium's own plaintext history files are turned off and deleted ([ADR 0012](docs/adr/0012-history-and-bookmarks.md));
 > - docked DevTools;

@@ -21,6 +21,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{debug, warn};
 
 const HISTORY_SAVE_INTERVAL: Duration = Duration::from_secs(30);
+/// Most-visited sites and bookmarks on the new-tab page, each.
+const NEW_TAB_TILES: usize = 8;
 
 thread_local! {
     static LIBRARY: RefCell<Library> = RefCell::new(Library::default());
@@ -191,6 +193,46 @@ impl Library {
         }
     }
 
+    /// Forget every visit to a site (the new-tab page's remove button).
+    pub fn remove_site(&mut self, site: &str) {
+        if self.history.remove_site(site) {
+            self.history_changed_now();
+        }
+    }
+
+    /// What the new-tab page shows: the most visited sites (none in a
+    /// private window) and the newest bookmarks.
+    pub fn new_tab_page(&self, private: bool, now: u64) -> (Vec<ui::UiTile>, Vec<ui::UiTile>) {
+        let top = if private {
+            Vec::new()
+        } else {
+            self.history
+                .top_sites(now, NEW_TAB_TILES)
+                .into_iter()
+                .map(|e| ui::UiTile {
+                    url: e.url.clone(),
+                    title: e.title.clone(),
+                    host: ui::host_of(&e.url),
+                    site: Some(history::site_of(&e.url)),
+                })
+                .collect()
+        };
+        let bookmarks = self
+            .bookmarks
+            .items()
+            .iter()
+            .rev()
+            .take(NEW_TAB_TILES)
+            .map(|b| ui::UiTile {
+                url: b.url.clone(),
+                title: b.title.clone(),
+                host: ui::host_of(&b.url),
+                site: None,
+            })
+            .collect();
+        (top, bookmarks)
+    }
+
     /// What the library page shows for `view` and search `q`. A private
     /// window gets no history.
     pub fn page(&self, view: LibraryView, q: &str, private: bool) -> UiLibraryPage {
@@ -281,6 +323,25 @@ mod tests {
 
         l.remove_page("https://a.example/");
         assert!(l.history.is_empty());
+    }
+
+    #[test]
+    fn new_tab_page_shows_top_sites_and_bookmarks() {
+        let mut l = Library::default();
+        l.record(&[
+            visit("https://www.a.example/"),
+            visit("https://b.example/x"),
+        ]);
+        l.toggle_bookmark("https://c.example/", "C");
+        let (top, marks) = l.new_tab_page(false, now_secs());
+        assert_eq!(top.len(), 2);
+        assert!(top.iter().any(|t| t.site.as_deref() == Some("a.example")));
+        assert_eq!(marks[0].title, "C");
+        let (top, marks) = l.new_tab_page(true, now_secs());
+        assert!(top.is_empty(), "a private window shows no history");
+        assert_eq!(marks.len(), 1);
+        l.remove_site("a.example");
+        assert_eq!(l.new_tab_page(false, now_secs()).0.len(), 1);
     }
 
     #[test]

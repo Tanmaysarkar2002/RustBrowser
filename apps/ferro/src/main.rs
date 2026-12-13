@@ -12,7 +12,7 @@
 //!       [--filter-lists=easylist.txt:easyprivacy.txt]  block with these lists instead of the fetched ones
 //!       [--freeze-after=S --discard-after=S --keep-warm=N]  planner overrides, for testing
 //!       [--content-style alloy|chrome]
-//! Ctrl+T new tab · Ctrl+W close · Ctrl+Tab / Ctrl+Shift+Tab switch · Ctrl+L address bar
+//! Ctrl+T new tab (search, most-visited sites, bookmarks) · Ctrl+W close · Ctrl+Tab / Ctrl+Shift+Tab switch · Ctrl+L address bar
 //! Ctrl+R reload · Ctrl+Shift+S sleep (freeze) all other tabs · F12 DevTools
 //! Ctrl+K command bar: switch tabs, open an address, search, run a command
 //! Ctrl+Shift+N private window: in-memory profile, nothing saved

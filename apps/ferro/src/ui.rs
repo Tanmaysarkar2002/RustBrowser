@@ -90,6 +90,35 @@ impl UiChoice {
     }
 }
 
+/// The address of a new tab: blank, with the new-tab page over it.
+pub const NEW_TAB_URL: &str = "about:blank";
+
+/// A tab at this address shows the new-tab page.
+pub fn is_new_tab(url: &str) -> bool {
+    url.is_empty() || url == NEW_TAB_URL
+}
+
+/// What the new-tab page renders.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiNewTabPage {
+    /// A private window: no most-visited sites.
+    pub private: bool,
+    /// The search engine's name, for the search box.
+    pub engine: &'static str,
+    pub top: Vec<UiTile>,
+    pub bookmarks: Vec<UiTile>,
+}
+
+/// A site or bookmark on the new-tab page.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct UiTile {
+    pub url: String,
+    pub title: String,
+    pub host: String,
+    /// For most-visited sites: what to forget to remove it.
+    pub site: Option<String>,
+}
+
 /// What the library page renders.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct UiLibraryPage {
@@ -432,6 +461,16 @@ pub enum UiCommand {
     },
     /// Fetch the filter lists now (after a failure).
     RefreshFilterLists,
+    /// The new-tab page: open a site or bookmark here, or in a new tab.
+    NewTabOpen {
+        url: String,
+        #[serde(default)]
+        new_tab: bool,
+    },
+    /// The new-tab page: forget a most-visited site's history.
+    NewTabRemoveSite {
+        site: String,
+    },
     /// Clear what is ticked, in this window's profile.
     ClearData {
         history: bool,
@@ -798,6 +837,33 @@ mod tests {
             parse_command(r#"{"cmd":"refresh_filter_lists"}"#).unwrap(),
             UiCommand::RefreshFilterLists
         );
+    }
+
+    #[test]
+    fn parses_new_tab_commands() {
+        assert_eq!(
+            parse_command(r#"{"cmd":"new_tab_open","url":"https://a.example/"}"#).unwrap(),
+            UiCommand::NewTabOpen {
+                url: "https://a.example/".into(),
+                new_tab: false
+            }
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"new_tab_open","url":"https://a.example/","new_tab":true}"#)
+                .unwrap(),
+            UiCommand::NewTabOpen {
+                url: "https://a.example/".into(),
+                new_tab: true
+            }
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"new_tab_remove_site","site":"a.example"}"#).unwrap(),
+            UiCommand::NewTabRemoveSite {
+                site: "a.example".into()
+            }
+        );
+        assert!(is_new_tab("about:blank") && is_new_tab(""));
+        assert!(!is_new_tab("https://a.example/"));
     }
 
     #[test]

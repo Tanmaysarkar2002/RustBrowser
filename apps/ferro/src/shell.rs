@@ -34,6 +34,7 @@ const PALETTE_HTML: &str = include_str!("ui/palette.html");
 const DOWNLOADS_HTML: &str = include_str!("ui/downloads.html");
 const LIBRARY_HTML: &str = include_str!("ui/library.html");
 const SETTINGS_HTML: &str = include_str!("ui/settings.html");
+const NEW_TAB_HTML: &str = include_str!("ui/newtab.html");
 const PALETTE_WIDTH: i32 = 620;
 /// Gap between the toolbar and the command bar.
 const PALETTE_TOP: i32 = 28;
@@ -153,6 +154,8 @@ struct Shell {
     library_page: Option<LibraryPage>,
     /// The Settings page (Ctrl+,, the logo's menu, the command bar).
     settings_page: Option<SettingsPage>,
+    /// Over a blank tab: search, most-visited sites, bookmarks.
+    new_tab_page: Option<NewTabPage>,
     /// The sleep timing from Settings that this window's policy follows;
     /// another window may change it.
     sleep_after: settings::SleepAfter,
@@ -270,6 +273,15 @@ struct SettingsPage {
     shown: Option<String>,
 }
 
+/// The new-tab page, shown over the page while the active tab is blank.
+struct NewTabPage {
+    page: OverlayPage,
+    /// What it shows: the library's revision and the search engine.
+    shown: Option<(u64, settings::SearchEngine)>,
+    /// The blank tab it is open over.
+    tab: Option<rb_core::TabId>,
+}
+
 /// What a user command can fail with. Logged, not shown.
 type CmdResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -385,7 +397,7 @@ fn switch(cmd_line: &CommandLine, name: &str) -> String {
 }
 
 fn read_config(cmd_line: &CommandLine) -> Config {
-    let home = "https://example.com/".to_owned();
+    let home = ui::NEW_TAB_URL.to_owned();
     let urls: Vec<String> = switch(cmd_line, "urls")
         .split(',')
         .map(str::trim)
@@ -798,6 +810,9 @@ impl Shell {
         if let Some(p) = &self.settings_page {
             p.page.overlay.set_bounds(Some(&page));
         }
+        if let Some(p) = &self.new_tab_page {
+            p.page.overlay.set_bounds(Some(&page));
+        }
     }
 
     /// Move the corner masks onto the cards' corners.
@@ -945,6 +960,15 @@ impl Shell {
                 .engine_mut()
                 .execute(Command::SetVisible { tab, visible: true });
         }
+        // A blank tab's keyboard goes to the new-tab page over it.
+        if let Some(view) = self
+            .new_tab_page
+            .as_ref()
+            .filter(|p| p.page.open)
+            .and_then(|p| p.page.view.as_ref())
+        {
+            View::from(view).request_focus();
+        }
     }
 
     fn palette_query(&self, q: &str) {
@@ -1037,6 +1061,54 @@ impl Shell {
         self.push_library_page();
         self.follow_settings();
         self.push_settings_page();
+        self.sync_new_tab_page();
+    }
+
+    /// Show the new-tab page while the active tab is blank, and send it
+    /// what changed.
+    fn sync_new_tab_page(&mut self) {
+        let blank = self
+            .active()
+            .and_then(|id| self.browser.tabs().tab(id).ok())
+            .filter(|t| ui::is_new_tab(&t.url))
+            .map(|t| t.id);
+        let bounds = self.page_rect();
+        let Some(p) = self.new_tab_page.as_mut() else {
+            return;
+        };
+        if p.page.view.is_none() {
+            return;
+        }
+        if blank.is_none() {
+            p.page.hide();
+            p.tab = None;
+            return;
+        }
+        // Opened, or moved to another blank tab: start afresh, with the keyboard.
+        let opened = !p.page.open || p.tab != blank;
+        if opened {
+            p.page.show(&bounds);
+            p.tab = blank;
+        }
+        let engine = settings::get().search_engine;
+        let version = (crate::library::with(|l| l.revision()), engine);
+        if p.shown != Some(version) {
+            let (top, bookmarks) =
+                crate::library::with(|l| l.new_tab_page(self.private, crate::library::now_secs()));
+            let state = ui::UiNewTabPage {
+                private: self.private,
+                engine: engine.name(),
+                top,
+                bookmarks,
+            };
+            let json = serde_json::to_string(&state).unwrap_or_default();
+            // Titles and addresses are rendered as text.
+            p.page.run(&format!("window.rb && rb.render({json});"));
+            p.shown = Some(version);
+        }
+        if opened {
+            p.page.run("rb.open()");
+        }
     }
 
     /// Fold the engine's downloads into the history, and save it when one
@@ -1357,7 +1429,9 @@ impl Shell {
                 it.map(|t| UiTab {
                     id: t.id.0,
                     // Until the page reports a title, the store holds the URL.
-                    title: if t.title.is_empty() || t.title == t.url {
+                    title: if ui::is_new_tab(&t.url) {
+                        "New tab".to_owned()
+                    } else if t.title.is_empty() || t.title == t.url {
                         ui::display_url(&t.url)
                     } else {
                         t.title.clone()
@@ -1400,7 +1474,11 @@ impl Shell {
         UiState {
             private: self.private,
             active: active.map(|id| id.0),
-            url: active_tab.map(|t| t.url.clone()).unwrap_or_default(),
+            // A new tab's address field is empty, ready to type in.
+            url: active_tab
+                .map(|t| t.url.clone())
+                .filter(|u| !ui::is_new_tab(u))
+                .unwrap_or_default(),
             bookmarked: active_tab
                 .filter(|t| rb_core::url::is_web(&t.url))
                 .map(|t| crate::library::with(|l| l.is_bookmarked(&t.url))),
@@ -1467,6 +1545,7 @@ impl Shell {
             (3, "ferro-downloads", DOWNLOADS_HTML),
             (4, "ferro-library", LIBRARY_HTML),
             (5, "ferro-settings", SETTINGS_HTML),
+            (6, "ferro-newtab", NEW_TAB_HTML),
         ] {
             let html = serde_json::to_string(&html.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX))
                 .unwrap_or_default();
@@ -1507,6 +1586,10 @@ impl Shell {
                 p.page.attach(view)
             }),
             "ferro-settings" => self.settings_page.as_mut().is_some_and(|p| {
+                p.shown = None;
+                p.page.attach(view)
+            }),
+            "ferro-newtab" => self.new_tab_page.as_mut().is_some_and(|p| {
                 p.shown = None;
                 p.page.attach(view)
             }),
@@ -1617,6 +1700,21 @@ impl Shell {
                 }
                 self.close_library_page(false);
                 self.open_tab(self.workspace, &url)?;
+            }
+            UiCommand::NewTabOpen { url, new_tab } => {
+                if !rb_core::url::is_web(&url) {
+                    return Err("the new-tab page opens web pages only".into());
+                }
+                match self.active() {
+                    Some(tab) if !new_tab => self
+                        .browser
+                        .engine_mut()
+                        .execute(Command::Navigate { tab, url })?,
+                    _ => self.open_tab(self.workspace, &url)?,
+                }
+            }
+            UiCommand::NewTabRemoveSite { site } => {
+                crate::library::with(|l| l.remove_site(&site));
             }
             UiCommand::HistoryRemove { url } => crate::library::with(|l| l.remove_page(&url)),
             UiCommand::HistoryClear => crate::library::with(Library::clear_history),
@@ -1815,7 +1913,13 @@ impl Shell {
         let title = self
             .active()
             .and_then(|id| self.browser.tabs().tab(id).ok())
-            .map_or("", |t| t.title.as_str());
+            .map_or("", |t| {
+                if ui::is_new_tab(&t.url) {
+                    "New tab"
+                } else {
+                    t.title.as_str()
+                }
+            });
         let name = if self.private {
             "Ferro Private"
         } else {
@@ -2319,6 +2423,12 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
     }
 
     let corners = create_corners(&window, ground);
+    // Under every other page: they open over it.
+    let new_tab_page = OverlayPage::create(&window).map(|page| NewTabPage {
+        page,
+        shown: None,
+        tab: None,
+    });
     // Under the command bar, so Ctrl+K works over the downloads page.
     let downloads_page =
         OverlayPage::create(&window).map(|page| DownloadsPage { page, shown: None });
@@ -2382,6 +2492,7 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         downloads_page,
         library_page,
         settings_page,
+        new_tab_page,
         sleep_after: settings::get().sleep_after,
         downloads,
         close_warning: Cell::new(None),

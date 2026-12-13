@@ -163,12 +163,64 @@ impl History {
         self.index.clear();
     }
 
+    /// Forget every page of the site `site` (as [`site_of`] gives it).
+    /// False if there were none.
+    pub fn remove_site(&mut self, site: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| site_of(&e.url) != site);
+        if self.entries.len() == before {
+            return false;
+        }
+        self.reindex();
+        true
+    }
+
+    /// The sites visited most, most first, at most `limit`: the new-tab
+    /// page. A site's pages add up, recent visits counting more; each
+    /// site shows its front page if it was visited, else its best page.
+    pub fn top_sites(&self, now: u64, limit: usize) -> Vec<&Entry> {
+        // Site → (its score, its page to show, whether that is the front page).
+        let mut sites: HashMap<String, (u64, &Entry, bool)> = HashMap::new();
+        for e in &self.entries {
+            let score = u64::from(e.visits) * recency_weight(e, now);
+            let front = is_front_page(&e.url);
+            sites
+                .entry(site_of(&e.url))
+                .and_modify(|(total, best, best_front)| {
+                    *total += score;
+                    let better = (front, score)
+                        > (
+                            *best_front,
+                            u64::from(best.visits) * recency_weight(best, now),
+                        );
+                    if better {
+                        (*best, *best_front) = (e, front);
+                    }
+                })
+                .or_insert((score, e, front));
+        }
+        let ranked: Vec<(u64, &Entry)> = sites
+            .into_values()
+            .map(|(total, e, _)| (total, e))
+            .collect();
+        top_k(ranked, limit, |a, b| {
+            b.0.cmp(&a.0).then(newest_first(a.1, b.1))
+        })
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect()
+    }
+
     /// Drop entries older than the age limit, then the least recently
     /// visited beyond the size limit.
     fn prune(&mut self, now: u64) {
         let oldest = now.saturating_sub(MAX_AGE_SECS);
         self.entries.retain(|e| e.last_visit >= oldest);
         self.entries = top_k(std::mem::take(&mut self.entries), MAX_ENTRIES, newest_first);
+        self.reindex();
+    }
+
+    fn reindex(&mut self) {
         self.index = self
             .entries
             .iter()
@@ -225,6 +277,33 @@ fn rank(score: u32, e: &Entry, now: u64) -> u32 {
         _ => 0,
     };
     score * 10 + e.visits.min(10) + recency
+}
+
+/// Recent visits count more toward a site's place on the new-tab page.
+fn recency_weight(e: &Entry, now: u64) -> u64 {
+    match now.saturating_sub(e.last_visit) / 86_400 {
+        0..=3 => 4,
+        4..=13 => 3,
+        14..=44 => 2,
+        _ => 1,
+    }
+}
+
+/// What a page's site is called on the new-tab page: its host and port,
+/// lower case, without `www.` (`https://www.a.example/b` → `a.example`).
+pub fn site_of(url: &str) -> String {
+    let authority = rb_core::url::authority(url).to_ascii_lowercase();
+    match authority.strip_prefix("www.") {
+        Some(rest) => rest.to_owned(),
+        None => authority,
+    }
+}
+
+/// `https://a.example/` and `https://a.example`, not `https://a.example/b`.
+fn is_front_page(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let path = rest.find(['/', '?', '#']).map_or("", |i| &rest[i..]);
+    path.is_empty() || path == "/"
 }
 
 fn recordable(url: &str) -> bool {
@@ -286,6 +365,50 @@ mod tests {
         assert!(!h.remove("https://a.example/"));
         assert_eq!(h.get("https://b.example/").unwrap().visits, 1);
         assert_eq!(h.len(), 1);
+    }
+
+    #[test]
+    fn top_sites_add_up_pages_and_prefer_front_pages() {
+        let mut h = History::default();
+        for _ in 0..3 {
+            h.visit("https://www.video.example/watch?v=1", NOW);
+        }
+        h.visit("https://video.example/", NOW);
+        h.visit("https://video.example/watch?v=2", NOW);
+        // More visits, but long ago: recent visits count more.
+        for _ in 0..5 {
+            h.visit("https://old.example/a", NOW - 100 * DAY);
+        }
+        for _ in 0..3 {
+            h.visit("https://docs.example/guide", NOW - DAY);
+        }
+        h.visit("https://docs.example/api", NOW);
+        let top: Vec<&str> = h
+            .top_sites(NOW, 10)
+            .iter()
+            .map(|e| e.url.as_str())
+            .collect();
+        assert_eq!(
+            top,
+            [
+                "https://video.example/",
+                "https://docs.example/guide",
+                "https://old.example/a"
+            ]
+        );
+        assert_eq!(h.top_sites(NOW, 1).len(), 1);
+        assert_eq!(
+            site_of("https://WWW.Video.example:8443/x"),
+            "video.example:8443"
+        );
+
+        assert!(h.remove_site("video.example"));
+        assert!(!h.remove_site("video.example"));
+        assert_eq!(h.len(), 3);
+        assert!(
+            h.get("https://docs.example/api").is_some(),
+            "the index still works"
+        );
     }
 
     #[test]

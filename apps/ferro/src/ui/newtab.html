@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>New tab</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ground: #E9E8E4; --surface: #FFFFFF; --line: #ECEAE5; --ink: #2A2A28; --ink-2: #5F5E5A; --ink-3: #A3A19B;
+    --accent: #3B5BDB; --accent-soft: #E9EDFB;
+  }
+  body.private { --ground: #E4E0EE; --accent: #6741D9; --accent-soft: #ECE6FA; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ground); }
+  body { font: 13px/1.45 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); }
+  /* The page card, with the same rounded corners as the tab it covers. */
+  .page { height: 100%; background: var(--surface); border-radius: 10px; overflow-y: auto; }
+  .inner { max-width: 640px; margin: 0 auto; padding: 16vh 32px 48px; }
+  .logo { display: block; margin: 0 auto 22px; }
+  button, input { font: inherit; color: inherit; }
+  button { border: 0; background: none; cursor: pointer; padding: 0; }
+  [hidden] { display: none !important; }
+  form { position: relative; }
+  .search-icon { position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: var(--ink-3); pointer-events: none; }
+  #q { width: 100%; height: 48px; padding: 0 18px 0 46px; border: 1px solid #DEDCD6; border-radius: 14px; background: #F8F7F5; font-size: 15px; outline: none;
+    transition: border-color .12s, background .12s, box-shadow .12s; }
+  #q::placeholder { color: var(--ink-3); }
+  #q:hover { border-color: #CFCCC5; }
+  #q:focus { border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-soft); }
+  h2 { margin: 36px 2px 10px; font-size: 12px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .tile { position: relative; }
+  .open { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 8px 12px; border-radius: 12px; text-align: center; }
+  .open:hover { background: #F4F3F0; }
+  .open:focus-visible, .chip:focus-visible, .remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .fav { flex: none; width: 40px; height: 40px; border-radius: 11px; color: #1F1F1D; font-size: 17px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .name { width: 100%; font-size: 12.5px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .remove { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--ink-2); opacity: 0; }
+  .tile:hover .remove, .remove:focus-visible { opacity: 1; }
+  .remove:hover { background: #E9E8E4; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: flex; align-items: center; gap: 8px; max-width: 200px; height: 34px; padding: 0 12px 0 8px; border: 1px solid var(--line); border-radius: 10px; }
+  .chip:hover { background: #F4F3F0; }
+  .chip .fav { width: 20px; height: 20px; border-radius: 6px; font-size: 10.5px; }
+  .chip .name { font-weight: 500; }
+  .note { margin-top: 36px; text-align: center; font-size: 13px; color: var(--ink-2); }
+</style>
+</head>
+<body>
+<div class="page" id="page">
+  <div class="inner">
+    <svg class="logo" aria-hidden="true" width="56" height="56" viewBox="0 0 256 256"><defs><clipPath id="ferro-tile"><rect x="8" y="8" width="240" height="240" rx="64"/></clipPath><filter id="ferro-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="32"/></filter></defs><g clip-path="url(#ferro-tile)"><rect width="256" height="256" fill="#1C1A24"/><g filter="url(#ferro-glow)"><circle cx="70" cy="220" r="96" fill="#FF6A1A"/><circle cx="40" cy="250" r="60" fill="#FFD36B"/><circle cx="220" cy="40" r="80" fill="#4B3FB8"/><circle cx="200" cy="210" r="60" fill="#C2185B" opacity=".7"/></g></g><path fill="#FFFFFF" d="M72.1 160H88.9V127H126V113H88.9V93H128.7V78.5H72.1ZM159.2 161.3C173.2 161.3 184.3 153.3 186.5 141.8H171.7C170.3 146.3 165.9 149.2 159.7 149.2C151.2 149.2 146.3 143.7 146 135.2H187.1V130.9C187.1 113.2 175.6 100.9 158.6 100.9C142.1 100.9 130.3 113.6 130.3 131.2C130.3 148.7 141.7 161.3 159.2 161.3ZM146.1 124.9C147 117.7 151.7 113.2 158.9 113.2C166.2 113.2 171 117.7 171.9 124.9Z"/><path fill="#FFFFFF" fill-opacity=".75" d="M176.1 66H191V62.7H181.5V62.6L185.3 58.7C189.6 54.6 190.7 52.6 190.7 50.2C190.7 46.6 187.7 43.9 183.3 43.9C179 43.9 176 46.6 176 50.7H179.7C179.7 48.5 181.1 47.1 183.3 47.1C185.4 47.1 186.9 48.3 186.9 50.4C186.9 52.2 185.8 53.6 183.7 55.7L176.1 63.2ZM202.6 66.3C207.3 66.3 210.5 63.1 210.5 58.8C210.5 54.6 207.5 51.7 203.7 51.7C201.4 51.7 199.3 52.8 198.3 54.7H198.1C198.1 50.1 199.8 47.3 202.9 47.3C204.8 47.3 206 48.4 206.4 50H210.3C209.8 46.5 206.9 43.9 202.9 43.9C197.6 43.9 194.3 48.3 194.3 55.7C194.3 63.7 198.5 66.3 202.6 66.3ZM202.6 63.1C200.3 63.1 198.6 61.2 198.6 58.9C198.6 56.6 200.4 54.7 202.7 54.7C205 54.7 206.7 56.5 206.7 58.9C206.7 61.3 204.9 63.1 202.6 63.1Z"/></svg>
+
+    <form id="form" role="search">
+      <svg class="search-icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="q" type="text" autocomplete="off" spellcheck="false" aria-label="Search or type an address" placeholder="Search or type an address">
+    </form>
+
+    <section id="top-section" hidden>
+      <h2 id="h-top">Most visited</h2>
+      <div class="tiles" id="top" role="list" aria-labelledby="h-top"></div>
+    </section>
+
+    <section id="marks-section" hidden>
+      <h2 id="h-marks">Bookmarks</h2>
+      <div class="chips" id="marks" role="list" aria-labelledby="h-marks"></div>
+    </section>
+
+    <p class="note" id="note" hidden></p>
+  </div>
+</div>
+<script>
+(() => {
+  'use strict';
+  const PREFIX = '%RB_UI_PREFIX%';
+  const send = (msg) => console.debug(PREFIX + JSON.stringify(msg));
+  const $ = (id) => document.getElementById(id);
+  const FAV_COLORS = ['#DCDAF5', '#D4E6D0', '#F3E7B8', '#F6D9C8', '#D6E4F0', '#EBD5E6'];
+  let state = null;
+
+  function favColor(host) {
+    let h = 0;
+    for (const c of host) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    return FAV_COLORS[h % FAV_COLORS.length];
+  }
+
+  function letter(item) {
+    const m = (item.host.replace(/^www\./, '') || item.title).match(/[\p{L}\p{N}]/u);
+    return m ? m[0].toUpperCase() : '•';
+  }
+
+  function fav(item) {
+    const el = document.createElement('span');
+    el.className = 'fav';
+    el.style.background = favColor(item.host);
+    el.textContent = letter(item);
+    el.setAttribute('aria-hidden', 'true');
+    return el;
+  }
+
+  function name(item) {
+    const el = document.createElement('span');
+    el.className = 'name';
+    el.textContent = item.title || item.host;
+    return el;
+  }
+
+  // Open on click; Ctrl/Cmd-click and middle-click open a new tab.
+  function opens(el, item) {
+    el.addEventListener('click', (e) => send({ cmd: 'new_tab_open', url: item.url, new_tab: e.ctrlKey || e.metaKey }));
+    el.addEventListener('auxclick', (e) => { if (e.button === 1) send({ cmd: 'new_tab_open', url: item.url, new_tab: true }); });
+    el.title = (item.title ? item.title + '\n' : '') + item.url;
+  }
+
+  function drawTop(items) {
+    const list = $('top');
+    list.textContent = '';
+    for (const item of items) {
+      const tile = document.createElement('div');
+      tile.className = 'tile';
+      tile.setAttribute('role', 'listitem');
+      const open = document.createElement('button');
+      open.className = 'open';
+      // Sites go by their short name (github.com); the title is in the tooltip.
+      open.append(fav(item), name({ title: item.host.replace(/^www\./, ''), host: item.host }));
+      opens(open, item);
+      const remove = document.createElement('button');
+      remove.className = 'remove';
+      remove.title = 'Remove from history';
+      remove.setAttribute('aria-label', 'Remove ' + (item.title || item.host) + ' from history');
+      remove.innerHTML = '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+      remove.addEventListener('click', () => send({ cmd: 'new_tab_remove_site', site: item.site }));
+      tile.append(open, remove);
+      list.append(tile);
+    }
+    $('top-section').hidden = items.length === 0;
+  }
+
+  function drawMarks(items) {
+    const list = $('marks');
+    list.textContent = '';
+    for (const item of items) {
+      const chip = document.createElement('button');
+      chip.className = 'chip';
+      chip.setAttribute('role', 'listitem');
+      chip.append(fav(item), name(item));
+      opens(chip, item);
+      list.append(chip);
+    }
+    $('marks-section').hidden = items.length === 0;
+  }
+
+  function draw() {
+    if (!state) return;
+    document.body.classList.toggle('private', state.private);
+    $('q').placeholder = 'Search with ' + state.engine + ' or type an address';
+    drawTop(state.top);
+    drawMarks(state.bookmarks);
+    const note = $('note');
+    if (state.private) {
+      note.textContent = 'Private window: the pages you open here leave no history, cookies or cache behind.';
+    } else if (!state.top.length && !state.bookmarks.length) {
+      note.textContent = 'The sites you visit most will show up here.';
+    } else {
+      note.textContent = '';
+    }
+    note.hidden = !note.textContent;
+  }
+
+  window.rb = {
+    render(s) {
+      state = s;
+      draw();
+    },
+    open() {
+      $('q').value = '';
+      $('page').scrollTop = 0;
+      $('q').focus();
+    },
+  };
+
+  $('form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = $('q').value.trim();
+    if (input) send({ cmd: 'navigate', input });
+  });
+  $('q').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') $('q').value = '';
+  });
+  draw();
+})();
+</script>
+</body>
+</html>
