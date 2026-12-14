@@ -16,7 +16,7 @@ Xvfb $D -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
 XPID=$!
 sleep 1; chmod o+rw /tmp/.X11-unix/X98 2>/dev/null
 rm -f "$out.marks"
-as_user() { su "$RUN_AS" -s /bin/bash -c "DISPLAY=$D HOME=$(eval echo ~$RUN_AS) $1"; }
+as_user() { su "$RUN_AS" -s /bin/bash -c "export DISPLAY=$D HOME=$(eval echo ~$RUN_AS); $1"; }
 
 # Sample from before the browser starts until the run ends.
 python3 "$here/monitor.py" "$out.csv" 900 "$browser" &
