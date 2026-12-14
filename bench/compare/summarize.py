@@ -6,7 +6,8 @@ usage: summarize.py OUT_PREFIX...   (e.g. results/chrome-1 results/chrome-2)
 For each run, and then as the median over the runs given:
 - started: the browser alone, the 5 s before the session starts;
 - loading: from the first tab to the last (mean and peak memory, mean CPU);
-- loaded:  the last 60 s of idle with every tab loaded;
+- loaded:  30 s of idle once every tab has loaded, before Ferro's timed
+  freezes start (its first tab freezes 125 s after it was hidden);
 - discarded: idle after the background tabs were discarded.
 Memory is the total PSS of all the browser's processes, in MB (10^6 bytes);
 CPU is in percent of one core.
@@ -49,7 +50,8 @@ def summarize(prefix):
     return {
         'started': phase(rows, m['start'] - 5, m['start']),
         'loading': phase(rows, m['start'], m['loaded']),
-        'loaded': phase(rows, m['discard'] - 60, m['discard']),
+        # Before Ferro's first timed freeze (125 s after a tab is hidden).
+        'loaded': phase(rows, m['loaded'] + 5, m['loaded'] + 35),
         'discarded': phase(rows, m['discarded'], m['check']),
     }
 
