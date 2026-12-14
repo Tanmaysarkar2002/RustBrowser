@@ -24,7 +24,7 @@ MPID=$!
 case $browser in
   ferro)
     as_user "cd ${FERRO_DIR:?} && exec ./ferro --no-session --freeze-after=125 --discard-after=180 --keep-warm=0" > "$out.log" 2>&1 &
-    sleep 10
+    sleep 15
     while IFS= read -r line; do
       cmd=${line%% *}; arg=${line#* }
       case $cmd in
@@ -39,12 +39,12 @@ case $browser in
     ;;
   chrome)
     as_user "exec ${CHROME:?} --user-data-dir=${CHROME_PROFILE:?} --no-first-run --no-default-browser-check --remote-debugging-port=9333 --load-extension=$here/ext --window-size=1280,800" > "$out.log" 2>&1 &
-    sleep 10
+    sleep 15
     NODE_PATH=${NODE_PATH:-$(npm root -g)} node "$here/chrome-run.js" "$out.marks" "$out" > "$out.driver.log" 2>&1
     ;;
   firefox)
     as_user "exec ${FIREFOX:?} --profile ${FIREFOX_PROFILE:?} --no-remote --remote-debugging-port=9334 --width=1280 --height=800" > "$out.log" 2>&1 &
-    sleep 10
+    sleep 15
     NODE_PATH=${NODE_PATH:-$(npm root -g)} node "$here/firefox-run.js" "$out.marks" "$out" > "$out.driver.log" 2>&1
     ;;
 esac
