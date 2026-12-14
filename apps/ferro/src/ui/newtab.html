@@ -43,6 +43,10 @@
   .chip { display: flex; align-items: center; gap: 8px; max-width: 200px; height: 34px; padding: 0 12px 0 8px; border: 1px solid var(--line); border-radius: 10px; }
   .chip:hover { background: #F4F3F0; }
   .chip .fav { width: 20px; height: 20px; border-radius: 6px; font-size: 10.5px; }
+  /* A site's icon over its letter tile (site.js). */
+  .has-icon { background-color: transparent !important; background-repeat: no-repeat; background-position: center; color: transparent !important; }
+  .fav.has-icon { background-color: #FFF !important; background-size: 24px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+  .chip .fav.has-icon { background-size: 16px; box-shadow: none; background-color: transparent !important; }
   .chip .name { font-weight: 500; }
   .note { margin-top: 36px; text-align: center; font-size: 13px; color: var(--ink-2); }
 </style>
@@ -75,26 +79,14 @@
   'use strict';
   const PREFIX = '%RB_UI_PREFIX%';
   const send = (msg) => console.debug(PREFIX + JSON.stringify(msg));
+/*%RB_SITE_JS%*/
   const $ = (id) => document.getElementById(id);
-  const FAV_COLORS = ['#DCDAF5', '#D4E6D0', '#F3E7B8', '#F6D9C8', '#D6E4F0', '#EBD5E6'];
   let state = null;
-
-  function favColor(host) {
-    let h = 0;
-    for (const c of host) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-    return FAV_COLORS[h % FAV_COLORS.length];
-  }
-
-  function letter(item) {
-    const m = (item.host.replace(/^www\./, '') || item.title).match(/[\p{L}\p{N}]/u);
-    return m ? m[0].toUpperCase() : '•';
-  }
 
   function fav(item) {
     const el = document.createElement('span');
     el.className = 'fav';
-    el.style.background = favColor(item.host);
-    el.textContent = letter(item);
+    siteTile(el, item);
     el.setAttribute('aria-hidden', 'true');
     return el;
   }
@@ -169,6 +161,7 @@
   }
 
   window.rb = {
+    icons: receiveIcons,
     render(s) {
       state = s;
       draw();

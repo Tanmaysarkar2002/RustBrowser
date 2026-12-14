@@ -4,7 +4,8 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
-const html = fs.readFileSync(path.join(__dirname, '../src/ui/sidebar.html'), 'utf8').replace('%RB_UI_PREFIX%', 'rb-ui:');
+const html = fs.readFileSync(path.join(__dirname, '../src/ui/sidebar.html'), 'utf8').replace('%RB_UI_PREFIX%', 'rb-ui:')
+  .replace('/*%RB_SITE_JS%*/', () => fs.readFileSync(path.join(__dirname, '../src/ui/site.js'), 'utf8'));
 const tab = (id, title, o = {}) => ({ id, title, host: title.toLowerCase().replace(/ /g, '') + '.com', state: 'hidden', audible: false, saved_fields: 0, pinned: false, keep_awake: false, group: null, ...o });
 const state = (o = {}) => ({
   active: 2, url: '', can_back: false, can_forward: false, blocked: 0, shields: false, devtools: false,

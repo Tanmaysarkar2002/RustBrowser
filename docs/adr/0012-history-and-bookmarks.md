@@ -72,6 +72,16 @@ This contradicts ADR 0009, under which browsing data reaches the disk only encry
 - **An unreadable file** (another key, or damaged) is left alone, and nothing is saved over it this run.
 - **No logging.** Addresses and titles never appear in logs: the `Debug` output of entries, bookmarks and command-bar pages omits them.
 
+### Site icons
+- **What.** Each site's icon (favicon) replaces its letter tile in the sidebar, the command bar, the new-tab page and the history and bookmarks page. The letter tile stays where there is no icon.
+- **Fetched on demand.** When a page declares an icon (CEF's `OnFaviconURLChange`), the window fetches it only if the site has none, or one older than 7 days. Each site is tried at most once per window and run. The fetch goes through the page's browser (`DownloadImage`), so it uses the same network context and shields as the page. Icons are fetched at 32 px (16 px at 2×), as PNG.
+- **Stored like the history.** The icons a profile keeps say which sites were visited, so they are saved encrypted in `icons.bin` (purpose `ferro-icons-v1`), together with the history. They are keyed by host without `www.`.
+  - Only PNGs of up to 16 KB are kept, and at most 1,000 sites; the least recently fetched go first.
+  - Clearing the history removes every icon; removing a site from the new-tab page removes its icon.
+- **Private windows** use the saved icons, but keep the ones they fetch in memory, for the window's life.
+- **To the pages.** A page asks for the icons of the sites it shows, once each (`{cmd: "icons"}`). The shell sends those it has, and the rest when they arrive (`rb.icons`). Icons stay out of the page state, which is sent often. A shared script (`ui/site.js`) draws the tiles for all four pages.
+- **Chromium's own icon store.** CEF does not keep Chromium's `Favicons` database; none is written to the profile.
+
 ### Chromium's own records
 - **The history preference.** `history.saving_disabled` is set in the profile's preferences before Chromium starts (`profile_prefs`), so Chromium keeps no history of its own.
 - **Segmentation platform.** Its features are turned off (`SegmentationPlatform`, `SegmentationPlatformFeature` and `SegmentationPlatformUkmEngine`). A feature name Chromium does not know is ignored, so both spellings Chromium has used are listed.

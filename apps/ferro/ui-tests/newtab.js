@@ -4,7 +4,8 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
-const html = fs.readFileSync(path.join(__dirname, '../src/ui/newtab.html'), 'utf8').replace('%RB_UI_PREFIX%', 'rb-ui:');
+const html = fs.readFileSync(path.join(__dirname, '../src/ui/newtab.html'), 'utf8').replace('%RB_UI_PREFIX%', 'rb-ui:')
+  .replace('/*%RB_SITE_JS%*/', () => fs.readFileSync(path.join(__dirname, '../src/ui/site.js'), 'utf8'));
 const tile = (host, title, url = `https://${host}/`) => ({ url, title, host, site: host.replace(/^www\./, '') });
 const state = (o = {}) => ({
   private: false,
@@ -72,6 +73,26 @@ const state = (o = {}) => ({
   check('private note', (await p.locator('#note').textContent()).startsWith('Private window'));
   await render(state());
   await p.fill('#q', '');
+
+  // Site icons: asked for once, shown over the letter, forgotten on reset.
+  const asks = () => sent.filter((m) => m.cmd === 'icons');
+  check('icons asked once per site', JSON.stringify(asks().flatMap((m) => m.sites).sort())
+    === JSON.stringify(['docs.rs', 'evil.example', 'github.com', 'wikipedia.org']));
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  await p.evaluate((png) => rb.icons({ 'github.com': png, 'docs.rs': 'javascript:alert(1)' }), PNG);
+  const hasIcon = (sel) => p.locator(sel).evaluate((el) => el.classList.contains('has-icon') && el.style.backgroundImage.includes('data:image/png'));
+  check('icon replaces the letter', await hasIcon('#top .fav >> nth=0'));
+  check('only PNG data URLs', !(await hasIcon('#marks .fav')));
+  check('www sites share the icon key', (await p.locator('#top .fav >> nth=1').getAttribute('data-site')) === 'wikipedia.org');
+  const before = asks().length;
+  await render(state({ engine: 'Bing' }));
+  check('icon kept on render', await hasIcon('#top .fav >> nth=0'));
+  check('no new asks on render', asks().length === before);
+  await p.evaluate(() => rb.icons(null));
+  await p.evaluate(() => new Promise((r) => setTimeout(r, 0)));
+  check('reset forgets icons', !(await hasIcon('#top .fav >> nth=0')));
+  check('reset asks again', asks().length === before + 1 && asks()[before].sites.length === 4);
+  await p.evaluate((png) => rb.icons({ 'github.com': png }), PNG);
   await p.screenshot({ path: process.env.SHOT || '/dev/null' }).catch(() => {});
 
   await b.close();

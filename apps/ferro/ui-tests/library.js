@@ -4,7 +4,8 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
-const html = fs.readFileSync(path.join(__dirname, '../src/ui/library.html'), 'utf8').replace('%RB_UI_PREFIX%', 'rb-ui:');
+const html = fs.readFileSync(path.join(__dirname, '../src/ui/library.html'), 'utf8').replace('%RB_UI_PREFIX%', 'rb-ui:')
+  .replace('/*%RB_SITE_JS%*/', () => fs.readFileSync(path.join(__dirname, '../src/ui/site.js'), 'utf8'));
 const now = Math.floor(Date.now() / 1000);
 const visit = (url, title, ago, visits = 1) => ({ url, title, host: new URL(url).hostname.replace(/^www\./, ''), time: now - ago, visits });
 const state = (o = {}) => ({

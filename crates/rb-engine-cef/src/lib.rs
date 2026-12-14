@@ -104,6 +104,25 @@ pub enum Zoom {
     Reset,
 }
 
+/// The icon a tab's page declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IconUrl {
+    pub tab: TabId,
+    /// The page that declared it.
+    pub page_url: String,
+    pub icon_url: String,
+}
+
+/// A fetched icon: a PNG for the page it was fetched for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedIcon {
+    pub page_url: String,
+    pub png: Vec<u8>,
+}
+
+/// Icons are fetched at most this many pixels across (16 px at 2×).
+const ICON_PIXELS: u32 = 32;
+
 /// Matches of the last search in a page: how many, and which is selected
 /// (counted from 1; 0 while there are none). The find bar shows it as is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -138,6 +157,10 @@ pub struct Shared {
     blocked: Mutex<HashMap<TabId, u32>>,
     /// The latest find-in-page result per tab.
     found: Mutex<HashMap<TabId, FindResult>>,
+    /// Icons pages declared since the shell last asked, and icons fetched
+    /// for it (see [`CefEngine::fetch_icon`]).
+    icon_urls: Mutex<Vec<IconUrl>>,
+    icons: Mutex<Vec<FetchedIcon>>,
     /// CDP calls whose reply the engine reads (by message id), with the reply
     /// once it arrives: (success, body).
     awaited: Mutex<HashMap<i32, Option<CdpReply>>>,
@@ -175,6 +198,8 @@ impl Shared {
             on_reply,
             blocked: Mutex::new(HashMap::new()),
             found: Mutex::new(HashMap::new()),
+            icon_urls: Mutex::new(Vec::new()),
+            icons: Mutex::new(Vec::new()),
             awaited: Mutex::new(HashMap::new()),
             restores: Mutex::new(HashMap::new()),
             ui_popups: Mutex::new(std::collections::VecDeque::new()),
@@ -606,6 +631,37 @@ impl CefEngine {
 
     pub fn find_result(&self, tab: TabId) -> Option<FindResult> {
         self.shared.found().get(&tab).copied()
+    }
+
+    /// Icons tabs' pages declared since the last call, oldest first.
+    pub fn take_icon_urls(&self) -> Vec<IconUrl> {
+        std::mem::take(
+            &mut *self
+                .shared
+                .icon_urls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+
+    /// Icons fetched since the last call.
+    pub fn take_icons(&self) -> Vec<FetchedIcon> {
+        std::mem::take(&mut *self.shared.icons.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Fetch an icon the tab's page declared, as its page would (same
+    /// network context and shields). It arrives in [`Self::take_icons`].
+    pub fn fetch_icon(&self, icon: &IconUrl) -> Result<(), EngineError> {
+        let host = self.host(icon.tab)?;
+        let mut callback = IconDownload::new(icon.page_url.clone(), self.shared.clone());
+        host.download_image(
+            Some(&CefString::from(icon.icon_url.as_str())),
+            1,
+            ICON_PIXELS,
+            0,
+            Some(&mut callback),
+        );
+        Ok(())
     }
 
     /// Zoom the tab's page. Chromium keeps the level for the site while the
@@ -1637,6 +1693,31 @@ wrap_display_handler! {
                 self.shared.push(EngineEvent::TitleChanged { tab: self.tab, title: title.to_string() });
             }
         }
+
+        fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
+            let page_url = browser
+                .and_then(|b| b.main_frame())
+                .map(|f| CefString::from(&f.url()).to_string())
+                .unwrap_or_default();
+            // A borrowed view of CEF's list: it is read, not freed. (`clone`
+            // would give an empty copy.)
+            let first = icon_urls.and_then(|l| {
+                let raw: *mut sys::_cef_string_list_t = l.into();
+                CefStringList::from(raw).into_iter().next()
+            });
+            let Some(icon_url) = first.filter(|u| is_icon_url(u)) else {
+                return;
+            };
+            if !rb_core::url::is_web(&page_url) {
+                return;
+            }
+            self.shared
+                .icon_urls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(IconUrl { tab: self.tab, page_url, icon_url });
+            (self.shared.on_reply)(self.shared.window);
+        }
     }
 }
 
@@ -1745,6 +1826,38 @@ fn resource_type(t: cef::ResourceType) -> Rt {
         Rt::Ping
     } else {
         Rt::Other
+    }
+}
+
+/// Icons are fetched from the web, or read from a `data:` URL.
+fn is_icon_url(url: &str) -> bool {
+    rb_core::url::is_web(url) || url.starts_with("data:image/")
+}
+
+wrap_download_image_callback! {
+    struct IconDownload {
+        page_url: String,
+        shared: Arc<Shared>,
+    }
+
+    impl DownloadImageCallback {
+        // On the UI thread.
+        fn on_download_image_finished(&self, _image_url: Option<&CefString>, status: i32, image: Option<&mut Image>) {
+            // CEF returns nothing without somewhere to put the size.
+            let (mut width, mut height) = (0, 0);
+            let Some(png) = image.and_then(|i| i.as_png(1.0, 1, Some(&mut width), Some(&mut height))) else {
+                return debug!(status, "no site icon");
+            };
+            let mut bytes = vec![0; png.size()];
+            let read = png.data(Some(&mut bytes), 0);
+            bytes.truncate(read);
+            self.shared
+                .icons
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(FetchedIcon { page_url: self.page_url.clone(), png: bytes });
+            (self.shared.on_reply)(self.shared.window);
+        }
     }
 }
 

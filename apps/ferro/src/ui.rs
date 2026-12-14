@@ -488,6 +488,11 @@ pub enum UiCommand {
         forward: bool,
     },
     FindClose,
+    /// A page wants these sites' icons (`rb.icons`), keyed as
+    /// `rb_session::icons::site_key`.
+    Icons {
+        sites: Vec<String>,
+    },
     /// Reopen the last closed tab.
     ReopenTab,
     /// Print the active page.
@@ -915,6 +920,12 @@ mod tests {
         assert_eq!(
             parse_command(r#"{"cmd":"find_close"}"#).unwrap(),
             UiCommand::FindClose
+        );
+        assert_eq!(
+            parse_command(r#"{"cmd":"icons","sites":["github.com"]}"#).unwrap(),
+            UiCommand::Icons {
+                sites: vec!["github.com".into()]
+            }
         );
         assert_eq!(
             parse_command(r#"{"cmd":"reopen_tab"}"#).unwrap(),

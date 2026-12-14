@@ -45,6 +45,9 @@
   .tab.active { background: var(--surface); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
   .tab.sleeping, .tab.unloaded { color: var(--ink-2); }
   .fav { flex: none; width: 18px; height: 18px; border-radius: 5px; color: #1F1F1D; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  /* A site's icon over its letter tile (site.js). */
+  .has-icon { background-color: transparent !important; background-repeat: no-repeat; background-position: center; color: transparent !important; }
+  .fav.has-icon { background-size: 16px; }
   .tab.sleeping .fav, .tab.unloaded .fav { opacity: .6; }
   .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .state { flex: none; display: flex; }
@@ -197,6 +200,7 @@
   'use strict';
   const PREFIX = '%RB_UI_PREFIX%';
   const send = (msg) => console.debug(PREFIX + JSON.stringify(msg));
+/*%RB_SITE_JS%*/
   const $ = (id) => document.getElementById(id);
 
   const ICONS = {
@@ -209,7 +213,6 @@
       '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'],
     audio: ['#3B5BDB', 'Playing audio: kept awake', '<path d="M11 5L6 9H3v6h3l5 4z"/><path d="M16 9a4 4 0 0 1 0 6"/>'],
   };
-  const FAV_COLORS = ['#DCDAF5', '#D4E6D0', '#F3E7B8', '#F6D9C8', '#D6E4F0', '#EBD5E6'];
   // Group colours, by the index the core stores (ui::GROUP_COLORS of them).
   const GROUP_COLORS = [
     ['Grey', '#8A8780'], ['Blue', '#3B6FD8'], ['Red', '#D2453C'], ['Amber', '#C98A12'],
@@ -246,20 +249,6 @@
     return el;
   }
 
-  function favColor(host) {
-    let h = 0;
-    for (const c of host) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-    return FAV_COLORS[h % FAV_COLORS.length];
-  }
-
-  function letterFor(tab) {
-    const isAddress = /^[\d.:\[\]]+$/.test(tab.host) || tab.host === 'localhost' || !tab.host;
-    // For bare addresses (127.0.0.1:8765/images.html), use the page part.
-    const name = isAddress ? tab.title.replace(/^(localhost|[\d.:\[\]]+)\/?/, '') : tab.host.replace(/^www\./, '');
-    const m = name.match(/[\p{L}\p{N}]/u);
-    return m ? m[0].toUpperCase() : '•';
-  }
-
   function initial(name) {
     const m = name.match(/[\p{L}\p{N}]/u);
     return m ? m[0].toUpperCase() : '•';
@@ -294,8 +283,7 @@
     tile.title = (tab.title || tab.host) + (tab.host ? '\n' + tab.host : '') + '\nRight-click for options';
     const fav = document.createElement('span');
     fav.className = 'fav';
-    fav.style.background = favColor(tab.host || tab.title);
-    fav.textContent = letterFor(tab);
+    siteTile(fav, tab);
     fav.setAttribute('aria-hidden', 'true');
     tile.append(fav);
     const kind = stateIcon(tab);
@@ -320,8 +308,7 @@
 
     const fav = document.createElement('span');
     fav.className = 'fav';
-    fav.style.background = favColor(tab.host || tab.title);
-    fav.textContent = letterFor(tab);
+    siteTile(fav, tab);
     fav.setAttribute('aria-hidden', 'true');
 
     const title = document.createElement('span');
@@ -443,6 +430,7 @@
   let deferred = null;
 
   window.rb = {
+    icons: receiveIcons,
     render(s) {
       document.body.classList.toggle('private', !!s.private);
       // Don't rebuild the list under an open name field; catch up after.

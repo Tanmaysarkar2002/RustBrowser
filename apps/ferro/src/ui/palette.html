@@ -24,6 +24,9 @@
   .item.sel { background: var(--accent-soft); }
   .ico { flex: none; width: 24px; height: 24px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--ink-2); font-size: 11px; font-weight: 700; }
   .ico.cmd { background: #F2F1EE; }
+  /* A site's icon over its letter tile (site.js). */
+  .has-icon { background-color: transparent !important; background-repeat: no-repeat; background-position: center; color: transparent !important; }
+  .ico.has-icon { background-size: 16px; }
   .text { flex: 1; min-width: 0; }
   .title, .detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .detail { font-size: 12px; color: var(--ink-2); }
@@ -50,6 +53,7 @@
   'use strict';
   const PREFIX = '%RB_UI_PREFIX%';
   const send = (msg) => console.debug(PREFIX + JSON.stringify(msg));
+/*%RB_SITE_JS%*/
   const $ = (id) => document.getElementById(id);
   const input = $('q');
   const list = $('list');
@@ -86,20 +90,6 @@
   };
   ICONS.find = ICONS.search;
   const STATE = { frozen: 'Frozen', sleeping: 'Sleeping', unloaded: 'Not loaded', active: 'Current' };
-  const FAV_COLORS = ['#DCDAF5', '#D4E6D0', '#F3E7B8', '#F6D9C8', '#D6E4F0', '#EBD5E6'];
-
-  function favColor(host) {
-    let h = 0;
-    for (const c of host) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-    return FAV_COLORS[h % FAV_COLORS.length];
-  }
-  // Same rule as the sidebar: for bare addresses (127.0.0.1:8765/form.html) use the page part.
-  function letter(item) {
-    const isAddress = /^[\d.:\[\]]+$/.test(item.host) || item.host === 'localhost' || !item.host;
-    const name = isAddress ? item.title.replace(/^(localhost|[\d.:\[\]]+)\/?/, '') : item.host.replace(/^www\./, '');
-    const m = name.match(/[\p{L}\p{N}]/u);
-    return m ? m[0].toUpperCase() : '•';
-  }
 
   function row(item, i) {
     const el = document.createElement('div');
@@ -113,8 +103,7 @@
     ico.setAttribute('aria-hidden', 'true');
     if (item.kind === 'tab') {
       ico.className = 'ico';
-      ico.style.background = favColor(item.host || item.title);
-      ico.textContent = letter(item);
+      siteTile(ico, item);
     } else {
       ico.className = 'ico cmd';
       ico.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
@@ -170,6 +159,7 @@
   }
 
   window.rb = {
+    icons: receiveIcons,
     open() {
       document.body.style.background = '';
       input.value = '';

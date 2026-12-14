@@ -18,6 +18,7 @@
 pub mod bookmarks;
 pub mod downloads;
 pub mod history;
+pub mod icons;
 pub mod page_state;
 pub mod sealed;
 pub mod search;

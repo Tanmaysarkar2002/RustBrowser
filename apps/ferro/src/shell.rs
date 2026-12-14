@@ -17,7 +17,7 @@ use rb_engine_cef::{
 use rb_lifecycle::{Policy, SystemInfo};
 use rb_privacy::PrivacyEngine;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,6 +38,14 @@ const LIBRARY_HTML: &str = include_str!("ui/library.html");
 const SETTINGS_HTML: &str = include_str!("ui/settings.html");
 const NEW_TAB_HTML: &str = include_str!("ui/newtab.html");
 const FIND_HTML: &str = include_str!("ui/find.html");
+/// Pasted into the pages that show sites (letter tiles and icons).
+const SITE_JS: &str = include_str!("ui/site.js");
+
+/// A UI page's HTML as served: with the message prefix and shared script.
+fn ui_html(html: &str) -> String {
+    html.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX)
+        .replace("/*%RB_SITE_JS%*/", SITE_JS)
+}
 /// The find bar, hanging from the page's top right corner.
 const FIND_WIDTH: i32 = 380;
 const FIND_HEIGHT: i32 = 44;
@@ -169,6 +177,7 @@ struct Shell {
     find_bar: Option<FindBar>,
     /// Recently closed tabs, the latest last (Ctrl+Shift+T). In memory only.
     closed_tabs: Vec<ClosedTab>,
+    site_icons: SiteIcons,
     /// The sleep timing from Settings that this window's policy follows;
     /// another window may change it.
     sleep_after: settings::SleepAfter,
@@ -293,6 +302,23 @@ struct NewTabPage {
     /// The blank tab it is open over.
     tab: Option<rb_core::TabId>,
 }
+
+/// This window's part in site icons (the library keeps them; a private
+/// window keeps its own in memory).
+#[derive(Default)]
+struct SiteIcons {
+    /// Sites whose icon this window fetched or tried to, this run.
+    tried: HashSet<String>,
+    /// A private window's icons for sites the library has none for.
+    private: rb_session::icons::Icons,
+    /// Sites the pages asked for that have no icon yet.
+    wanted: HashSet<String>,
+    /// The library's icon revisions the pages have been sent.
+    seen: (u64, u64),
+}
+
+/// Most sites one icon request may name.
+const ICON_ASK_LIMIT: usize = 500;
 
 /// The find bar, over the page's top right corner.
 struct FindBar {
@@ -1263,6 +1289,94 @@ impl Shell {
         self.push_settings_page();
         self.sync_new_tab_page();
         self.sync_find_bar();
+        self.sync_icons();
+    }
+
+    /// A site's icon: the library's, or this private window's.
+    fn icon(&self, site: &str) -> Option<String> {
+        crate::library::with(|l| l.icon(site).map(str::to_owned))
+            .or_else(|| self.site_icons.private.get(site).map(str::to_owned))
+    }
+
+    /// Keep the icons that arrived, fetch those pages declared that are
+    /// missing or old, and send the pages the ones they wait for.
+    fn sync_icons(&mut self) {
+        use rb_session::icons::site_key;
+        let engine = self.browser.engine();
+        let mut added = false;
+        for icon in engine.take_icons() {
+            let site = site_key(&icon.page_url);
+            if self.private {
+                added |= self
+                    .site_icons
+                    .private
+                    .set(&site, &icon.png, crate::library::now_secs());
+            } else {
+                crate::library::with(|l| l.set_icon(&site, &icon.png));
+            }
+        }
+        for declared in engine.take_icon_urls() {
+            let site = site_key(&declared.page_url);
+            let needed = if self.private {
+                self.icon(&site).is_none()
+            } else {
+                crate::library::with(|l| l.needs_icon(&site))
+            };
+            if needed && self.site_icons.tried.insert(site) {
+                debug!(tab = %declared.tab, "fetching a site icon");
+                if let Err(e) = engine.fetch_icon(&declared) {
+                    debug!(error = %e, "could not fetch a site icon");
+                }
+            }
+        }
+        let revision = crate::library::with(|l| l.icons_revision());
+        let icons = &mut self.site_icons;
+        if revision.1 != icons.seen.1 {
+            // Icons were removed: pages forget theirs and ask again.
+            icons.tried.clear();
+            icons.wanted.clear();
+            self.run_in_site_pages("rb.icons(null)");
+        } else if revision != self.site_icons.seen || added {
+            let wanted = std::mem::take(&mut self.site_icons.wanted);
+            self.send_icons(wanted);
+        }
+        self.site_icons.seen = revision;
+    }
+
+    /// Send the pages the icons there are for `sites`, and remember the
+    /// rest for when they arrive.
+    fn send_icons(&mut self, sites: impl IntoIterator<Item = String>) {
+        let mut found = HashMap::new();
+        for site in sites {
+            match self.icon(&site) {
+                Some(icon) => {
+                    found.insert(site, icon);
+                }
+                None => {
+                    self.site_icons.wanted.insert(site);
+                }
+            }
+        }
+        if !found.is_empty() {
+            let json = serde_json::to_string(&found).unwrap_or_default();
+            self.run_in_site_pages(&format!("rb.icons({json})"));
+        }
+    }
+
+    /// Run script in the pages that show sites (they define `rb.icons`).
+    fn run_in_site_pages(&self, code: &str) {
+        let code = format!("window.rb && rb.icons && {code};");
+        run_js(Some(&self.ui), &code);
+        for page in [
+            self.palette.as_ref().map(|p| &p.page),
+            self.library_page.as_ref().map(|p| &p.page),
+            self.new_tab_page.as_ref().map(|p| &p.page),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            page.run(&code);
+        }
     }
 
     /// Show the new-tab page while the active tab is blank, and send it
@@ -1753,8 +1867,7 @@ impl Shell {
             (6, "ferro-newtab", NEW_TAB_HTML),
             (7, "ferro-find", FIND_HTML),
         ] {
-            let html = serde_json::to_string(&html.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX))
-                .unwrap_or_default();
+            let html = serde_json::to_string(&ui_html(html)).unwrap_or_default();
             let code = format!(
                 "{{ const w = window.open('', '{name}'); \
                  if (w) {{ w.document.open(); w.document.write({html}); w.document.close(); }} }}"
@@ -1825,6 +1938,9 @@ impl Shell {
         match command {
             // Nothing in the browser changes with these.
             UiCommand::PaletteQuery { q } => return self.palette_query(&q),
+            UiCommand::Icons { sites } => {
+                return self.send_icons(sites.into_iter().take(ICON_ASK_LIMIT));
+            }
             UiCommand::PaletteSize { height } => {
                 if let Some(p) = self.palette.as_mut() {
                     p.height = height;
@@ -1970,6 +2086,7 @@ impl Shell {
             UiCommand::PaletteClose => self.close_palette(true),
             UiCommand::PaletteQuery { .. }
             | UiCommand::PaletteSize { .. }
+            | UiCommand::Icons { .. }
             | UiCommand::FocusSidebar => {} // Handled in `handle_ui`.
             UiCommand::Pin { tab: id, pinned } => {
                 self.browser.tabs_mut().set_pinned(tab(id), pinned)?
@@ -2526,7 +2643,7 @@ fn on_page_layout() {
 fn create_ui_view(shared: &Arc<Shared>, html: &str, size: Size) -> Option<BrowserView> {
     let mut client = rb_engine_cef::ui_client(shared.clone());
     let mut delegate = UiViewDelegate::new(size.width, size.height, shared.clone());
-    let url = data_url(&html.replace("%RB_UI_PREFIX%", UI_MESSAGE_PREFIX));
+    let url = data_url(&ui_html(html));
     browser_view_create(
         Some(&mut client),
         Some(&CefString::from(url.as_str())),
@@ -2719,6 +2836,7 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         new_tab_page,
         find_bar,
         closed_tabs: Vec::new(),
+        site_icons: SiteIcons::default(),
         sleep_after: settings::get().sleep_after,
         downloads,
         close_warning: Cell::new(None),

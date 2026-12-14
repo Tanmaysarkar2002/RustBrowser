@@ -41,6 +41,9 @@
   .row:hover, .row:focus-within { background: #F8F7F5; }
   .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; padding: 8px; border-radius: 10px; text-align: left; }
   .letter { flex: none; width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #1F1F1D; text-transform: uppercase; }
+  /* A site's icon over its letter tile (site.js). */
+  .has-icon { background-color: transparent !important; background-repeat: no-repeat; background-position: center; color: transparent !important; }
+  .letter.has-icon { background-size: 20px; }
   .info { flex: 1; min-width: 0; }
   .name { font-size: 14px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .meta { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -88,6 +91,7 @@
   const PREFIX = '%RB_UI_PREFIX%';
   const LIMIT = 300; // ui::LIBRARY_LIMIT
   const send = (msg) => console.debug(PREFIX + JSON.stringify(msg));
+/*%RB_SITE_JS%*/
   const $ = (id) => document.getElementById(id);
   let state = { view: 'history', private: false, saved: false, q: '', history: [], history_total: 0, bookmarks: [] };
   let renaming = null; // the bookmark id being renamed
@@ -110,19 +114,6 @@
   }
   const time = (t) => new Date(t * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   const date = (t) => new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-  // The command bar's letter colours.
-  const FAV_COLORS = ['#DCDAF5', '#D4E6D0', '#F3E7B8', '#F6D9C8', '#D6E4F0', '#EBD5E6'];
-  function favColor(host) {
-    let h = 0;
-    for (const c of host) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-    return FAV_COLORS[h % FAV_COLORS.length];
-  }
-  // As in the sidebar and the command bar: for bare addresses use the title.
-  function letterOf(p) {
-    const isAddress = /^[\d.:\[\]]+$/.test(p.host) || p.host === 'localhost' || !p.host;
-    const m = (isAddress ? p.title : p.host).match(/[\p{L}\p{N}]/u);
-    return m ? m[0].toUpperCase() : '•';
-  }
   const shortUrl = (url) => url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
 
   function button(cls, icon, label, onClick) {
@@ -148,8 +139,7 @@
     open.addEventListener('click', () => send({ cmd: 'library_open', url: p.url }));
     const letter = document.createElement('span');
     letter.className = 'letter';
-    letter.textContent = letterOf(p);
-    letter.style.background = favColor(p.host);
+    siteTile(letter, p);
     const info = document.createElement('span');
     info.className = 'info';
     const name = document.createElement('div');
@@ -295,6 +285,7 @@
   }
 
   window.rb = {
+    icons: receiveIcons,
     render(s) {
       const viewChanged = s.view !== state.view;
       state = s;

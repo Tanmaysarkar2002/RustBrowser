@@ -8,12 +8,14 @@
 //!
 //! Bookmarks are saved as soon as they change: each change is a choice the
 //! user made. The history changes with every page, so it is saved at most
-//! every `HISTORY_SAVE_INTERVAL`, and when the last window closes.
+//! every `HISTORY_SAVE_INTERVAL`, and when the last window closes. Site
+//! icons are saved with it; they go with the history when it is cleared.
 
 use crate::ui::{self, LIBRARY_LIMIT, LibraryView, UiBookmark, UiLibraryPage, UiPage};
 use rb_browser::PageChange;
 use rb_session::bookmarks::{self, Bookmarks};
 use rb_session::history::{self, History};
+use rb_session::icons::{self, Icons};
 use rb_session::search::Query;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -44,14 +46,20 @@ pub fn now_secs() -> u64 {
 pub struct Library {
     pub history: History,
     pub bookmarks: Bookmarks,
+    icons: Icons,
     key: Option<rb_vault::Key>,
     /// Where each is saved; `None` keeps it in memory.
     history_file: Option<PathBuf>,
     bookmarks_file: Option<PathBuf>,
+    icons_file: Option<PathBuf>,
     history_dirty: bool,
+    icons_dirty: bool,
     history_saved: Option<Instant>,
     /// Bumped by every change, so pages rebuild only what changed.
     revision: u64,
+    /// Bumped when an icon is added, and when icons are removed.
+    icons_revision: u64,
+    icons_removed: u64,
 }
 
 impl Library {
@@ -60,6 +68,7 @@ impl Library {
         let now = now_secs();
         let history_path = dir.join("history.bin");
         let bookmarks_path = dir.join("bookmarks.bin");
+        let icons_path = dir.join("icons.bin");
         let (history, history_file) = match history::load(&history_path, &key, now) {
             Ok(h) => (h, Some(history_path)),
             Err(e) => {
@@ -74,17 +83,27 @@ impl Library {
                 (Bookmarks::default(), None)
             }
         };
+        let (icons, icons_file) = match icons::load(&icons_path, &key) {
+            Ok(i) => (i, Some(icons_path)),
+            Err(e) => {
+                warn!(error = %e, "site icons not loaded; this run's icons stay in memory");
+                (Icons::default(), None)
+            }
+        };
         debug!(
             pages = history.len(),
             bookmarks = bookmarks.items().len(),
+            icons = icons.len(),
             "library loaded"
         );
         Self {
             history,
             bookmarks,
+            icons,
             key: Some(key),
             history_file,
             bookmarks_file,
+            icons_file,
             ..Self::default()
         }
     }
@@ -122,7 +141,52 @@ impl Library {
 
     pub fn clear_history(&mut self) {
         self.history.clear();
+        self.icons.clear();
+        self.icons_removed_now();
         self.history_changed_now();
+    }
+
+    /// The site's icon (`data:` URL), keyed as [`icons::site_key`].
+    pub fn icon(&self, site: &str) -> Option<&str> {
+        self.icons.get(site)
+    }
+
+    /// Whether the site's icon should be fetched.
+    pub fn needs_icon(&self, site: &str) -> bool {
+        self.icons.needs(site, now_secs())
+    }
+
+    /// Keep a fetched icon; saved with the history.
+    pub fn set_icon(&mut self, site: &str, png: &[u8]) {
+        if self.icons.set(site, png, now_secs()) {
+            self.icons_dirty = true;
+            self.icons_revision += 1;
+        }
+    }
+
+    /// (added, removed) revisions, so windows send pages what changed.
+    pub fn icons_revision(&self) -> (u64, u64) {
+        (self.icons_revision, self.icons_removed)
+    }
+
+    fn icons_removed_now(&mut self) {
+        self.icons_revision += 1;
+        self.icons_removed += 1;
+        self.icons_dirty = true;
+        self.save_icons();
+    }
+
+    fn save_icons(&mut self) {
+        if !self.icons_dirty {
+            return;
+        }
+        self.icons_dirty = false;
+        if let (Some(path), Some(key)) = (&self.icons_file, &self.key) {
+            match icons::save(path, &self.icons, key) {
+                Ok(()) => debug!(icons = self.icons.len(), "site icons saved"),
+                Err(e) => warn!(error = %e, "could not save the site icons"),
+            }
+        }
     }
 
     /// The user removed history: save at once, so it is gone from disk too.
@@ -172,10 +236,10 @@ impl Library {
         }
     }
 
-    /// Save the history if it changed, at most every
+    /// Save the history and icons if they changed, at most every
     /// `HISTORY_SAVE_INTERVAL` unless `now`.
     pub fn save_history(&mut self, now: bool) {
-        if !self.history_dirty
+        if !(self.history_dirty || self.icons_dirty)
             || (!now
                 && self
                     .history_saved
@@ -183,8 +247,11 @@ impl Library {
         {
             return;
         }
-        self.history_dirty = false;
         self.history_saved = Some(Instant::now());
+        self.save_icons();
+        if !std::mem::take(&mut self.history_dirty) {
+            return;
+        }
         if let (Some(path), Some(key)) = (&self.history_file, &self.key) {
             match history::save(path, &self.history, key) {
                 Ok(()) => debug!(pages = self.history.len(), "history saved"),
@@ -195,6 +262,9 @@ impl Library {
 
     /// Forget every visit to a site (the new-tab page's remove button).
     pub fn remove_site(&mut self, site: &str) {
+        if self.icons.remove(rb_core::url::host(site)) {
+            self.icons_removed_now();
+        }
         if self.history.remove_site(site) {
             self.history_changed_now();
         }
@@ -340,8 +410,10 @@ mod tests {
         let (top, marks) = l.new_tab_page(true, now_secs());
         assert!(top.is_empty(), "a private window shows no history");
         assert_eq!(marks.len(), 1);
+        l.set_icon("a.example", b"\x89PNG\r\n\x1a\n");
         l.remove_site("a.example");
         assert_eq!(l.new_tab_page(false, now_secs()).0.len(), 1);
+        assert!(l.icon("a.example").is_none(), "its icon goes too");
     }
 
     #[test]
@@ -353,13 +425,24 @@ mod tests {
         assert!(l.saved());
         l.record(&[visit("https://clinic.example/results")]);
         l.toggle_bookmark("https://clinic.example/book", "Book a visit");
+        let png = b"\x89PNG\r\n\x1a\nicon";
+        l.set_icon("clinic.example", png);
         l.save_history(false);
         let back = Library::load(&dir, key.clone());
         assert_eq!(back.history.len(), 1);
+        assert!(back.icon("clinic.example").is_some());
+        assert!(!back.needs_icon("clinic.example"));
         assert_eq!(back.bookmarks.items().len(), 1);
         // Removal reaches the disk at once.
+        let removed = l.icons_revision().1;
         l.clear_history();
-        assert!(Library::load(&dir, key.clone()).history.is_empty());
+        assert_eq!(l.icons_revision().1, removed + 1);
+        let back = Library::load(&dir, key.clone());
+        assert!(back.history.is_empty());
+        assert!(
+            back.icon("clinic.example").is_none(),
+            "icons go with the history"
+        );
         // A key that cannot open the files: in memory, files untouched.
         let other = Library::load(&dir, rb_vault::Key::generate());
         assert!(!other.saved());
