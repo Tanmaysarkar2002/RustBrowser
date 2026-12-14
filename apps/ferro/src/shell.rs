@@ -905,8 +905,7 @@ impl Shell {
         // The text is shown in an input's value.
         let json = serde_json::to_string(&state).unwrap_or_default();
         p.page.run(&format!("window.rb && rb.open({json});"));
-        let q = p.q.clone();
-        Ok(self.browser.engine().find(tab, &q, true, false)?)
+        Ok(self.browser.engine().find(tab, &p.q, true, false)?)
     }
 
     /// The find bar's text changed.
@@ -916,22 +915,21 @@ impl Shell {
         };
         p.q = q;
         p.shown = None;
-        let (Some(tab), q) = (p.tab, p.q.clone()) else {
+        let Some(tab) = p.tab else {
             return Ok(());
         };
-        Ok(self.browser.engine().find(tab, &q, true, false)?)
+        Ok(self.browser.engine().find(tab, &p.q, true, false)?)
     }
 
     /// The next or previous match (F3, Enter). With the bar closed, open it.
     fn find_step(&mut self, forward: bool) -> CmdResult {
-        let open = self.find_bar.as_ref().is_some_and(|p| p.page.open);
-        if !open {
-            return self.open_find();
+        match &self.find_bar {
+            Some(p) if p.page.open => match p.tab {
+                Some(tab) => Ok(self.browser.engine().find(tab, &p.q, forward, true)?),
+                None => Ok(()),
+            },
+            _ => self.open_find(),
         }
-        let Some((Some(tab), q)) = self.find_bar.as_ref().map(|p| (p.tab, p.q.clone())) else {
-            return Ok(());
-        };
-        Ok(self.browser.engine().find(tab, &q, forward, true)?)
     }
 
     /// Close the find bar, keeping the selected match selected.
@@ -966,14 +964,9 @@ impl Shell {
             return;
         }
         let found = p.tab.and_then(|t| self.browser.engine().find_result(t));
-        if found.is_some() && found != p.shown {
-            p.shown = found;
-            let r = found.unwrap_or_default();
-            let json = serde_json::to_string(&ui::UiFindResult {
-                count: r.count,
-                active: r.active,
-            })
-            .unwrap_or_default();
+        if let Some(r) = found.filter(|r| p.shown != Some(*r)) {
+            p.shown = Some(r);
+            let json = serde_json::to_string(&r).unwrap_or_default();
             p.page.run(&format!("window.rb && rb.result({json});"));
         }
     }
@@ -1160,19 +1153,13 @@ impl Shell {
         }
         // A blank tab's keyboard goes to the new-tab page over it, and a
         // searched page's to its find bar.
-        let active = self.active();
-        let over = self
-            .new_tab_page
+        let new_tab = self.new_tab_page.as_ref().map(|p| &p.page);
+        let find = self
+            .find_bar
             .as_ref()
-            .map(|p| &p.page)
-            .filter(|p| p.open)
-            .or_else(|| {
-                self.find_bar
-                    .as_ref()
-                    .filter(|f| f.tab.is_some() && f.tab == active)
-                    .map(|f| &f.page)
-                    .filter(|p| p.open)
-            });
+            .filter(|f| f.tab.is_some() && f.tab == self.active())
+            .map(|f| &f.page);
+        let over = new_tab.filter(|p| p.open).or(find.filter(|p| p.open));
         if let Some(view) = over.and_then(|p| p.view.as_ref()) {
             View::from(view).request_focus();
         }
@@ -1221,9 +1208,9 @@ impl Shell {
             Cmd::Back => Shortcut::Back,
             Cmd::Forward => Shortcut::Forward,
             Cmd::Find => Shortcut::Find,
-            Cmd::ZoomIn => Shortcut::ZoomIn,
-            Cmd::ZoomOut => Shortcut::ZoomOut,
-            Cmd::ZoomReset => Shortcut::ZoomReset,
+            Cmd::ZoomIn => Shortcut::Zoom(Zoom::In),
+            Cmd::ZoomOut => Shortcut::Zoom(Zoom::Out),
+            Cmd::ZoomReset => Shortcut::Zoom(Zoom::Reset),
             Cmd::ReopenTab => Shortcut::ReopenTab,
             Cmd::Print => Shortcut::Print,
             Cmd::NewWorkspace => return self.new_workspace(),
@@ -1956,11 +1943,7 @@ impl Shell {
                 info!(on, "ad blocking");
             }
             UiCommand::RefreshFilterLists => crate::filter_lists::refresh(true),
-            UiCommand::Zoom { step } => self.shortcut(match step {
-                ui::ZoomStep::In => Shortcut::ZoomIn,
-                ui::ZoomStep::Out => Shortcut::ZoomOut,
-                ui::ZoomStep::Reset => Shortcut::ZoomReset,
-            })?,
+            UiCommand::ZoomReset => self.shortcut(Shortcut::Zoom(Zoom::Reset))?,
             UiCommand::Find => self.open_find()?,
             UiCommand::FindQuery { q } => self.find_query(q)?,
             UiCommand::FindStep { forward } => self.find_step(forward)?,
@@ -2208,13 +2191,8 @@ impl Shell {
             (Shortcut::FindNext | Shortcut::FindPrevious, _) => {
                 self.find_step(shortcut == Shortcut::FindNext)?
             }
-            (Shortcut::ZoomIn | Shortcut::ZoomOut | Shortcut::ZoomReset, _) => {
+            (Shortcut::Zoom(step), _) => {
                 if let Some(tab) = self.page_active() {
-                    let step = match shortcut {
-                        Shortcut::ZoomIn => Zoom::In,
-                        Shortcut::ZoomOut => Zoom::Out,
-                        _ => Zoom::Reset,
-                    };
                     self.browser.engine().zoom(tab, step)?;
                 }
             }

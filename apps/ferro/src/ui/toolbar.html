@@ -271,7 +271,7 @@
   $('reload').addEventListener('click', () => send({ cmd: 'reload' }));
   $('devtools').addEventListener('click', () => send({ cmd: 'dev_tools' }));
   $('star').addEventListener('click', () => send({ cmd: 'bookmark' }));
-  $('zoom').addEventListener('click', () => send({ cmd: 'zoom', step: 'reset' }));
+  $('zoom').addEventListener('click', () => send({ cmd: 'zoom_reset' }));
 
   send({ cmd: 'ready' });
 })();

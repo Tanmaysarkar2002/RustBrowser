@@ -1,63 +1,41 @@
-// Drives Chrome 158 (launched separately with default flags) through the benchmark.
-// Usage: node chrome-run.js <marks-file> <screenshot-prefix>
+// Drives Chrome (launched by run.sh with --remote-debugging-port=9333 and
+// --load-extension=ext) through the benchmark session.
+// Usage: node chrome-run.js <marks-file> <screenshot-prefix>   (needs `playwright`)
 const { chromium } = require('playwright');
-const fs = require('fs');
+const S = require('./session');
 const [marks, shots] = process.argv.slice(2);
-const mark = (m) => fs.appendFileSync(marks, `${m} ${Date.now() / 1000}\n`);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const U = 'http://127.0.0.1:8765';
-const URLS = ['https://github.com/rust-lang/rust', 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
-  'https://gitlab.com/explore/projects', 'https://tanmaysarkar.dev', `${U}/editor.html`, `${U}/form.html`, `${U}/article.html`];
+const mark = S.marker(marks);
+
 (async () => {
   const b = await chromium.connectOverCDP('http://127.0.0.1:9333');
   const ctx = b.contexts()[0];
   const first = ctx.pages()[0];
-  const pages = [];
   mark('start');
-  for (const [i, url] of URLS.entries()) {
+  for (const [i, url] of S.URLS.entries()) {
     const p = i === 0 && first ? first : await ctx.newPage();
-    pages.push(p);
     await p.bringToFront();
     await p.goto(url, { waitUntil: 'load', timeout: 30000 }).catch((e) => console.log('load', url, e.message));
-    if (url.endsWith('editor.html')) {
-      await p.click('#ed p'); await p.keyboard.press('End'); await p.keyboard.type(' pack warm layers.');
-      await p.keyboard.press('Enter'); await p.keyboard.type('Permit for Nubra.');
-      await p.frameLocator('#same').locator('#ta').fill('Frame notes');
-      await p.frameLocator('#same').locator('#fed').click(); await p.keyboard.press('End'); await p.keyboard.type(', edited');
-    }
-    if (url.endsWith('form.html')) {
-      await p.fill('#t', 'Trip to Ladakh'); await p.fill('#n', 'Day 1: Leh, acclimatise. Day 2: Khardung La.');
-    }
-    await sleep(12000);
+    await S.typeInto(p, url);
+    await S.sleep(S.PER_TAB_MS);
   }
   mark('loaded');
-  await sleep(150000);   // same wall-clock gap Ferro needs for its timed discards
+  await S.sleep(S.IDLE_MS);
   mark('discard');
+  // chrome.tabs.discard, what Memory Saver uses, from the extension's worker.
   const sw = ctx.serviceWorkers().find((w) => w.url().endsWith('/sw.js'));
-  console.log('discarded:', JSON.stringify(await sw.evaluate(async () => {
-    const out = [];
-    for (const t of await chrome.tabs.query({})) if (!t.active) {
-      try { await chrome.tabs.discard(t.id); out.push(t.title); } catch (e) { out.push('ERR ' + e.message); }
-    }
-    return out;
-  })));
-  await sleep(35000);
+  console.log('discarded:', JSON.stringify(await sw.evaluate(() => self.discardBackground())));
+  await S.sleep(S.AFTER_DISCARD_MS);
   mark('discarded');
-  await sleep(30000);
+  await S.sleep(S.SETTLED_MS);
   mark('check');
-  // Reopen the editor and form tabs and read back what survived.
   const result = {};
-  for (const url of [`${U}/editor.html`, `${U}/form.html`]) {
+  for (const url of S.CHECKED) {
     await sw.evaluate(async (u) => { const [t] = await chrome.tabs.query({ url: u }); await chrome.tabs.update(t.id, { active: true }); }, url);
-    await sleep(6000);
+    await S.sleep(6000);
     const p = ctx.pages().find((x) => x.url() === url);
     if (!p) { result[url] = 'page not found'; continue; }
     await p.screenshot({ path: `${shots}-${url.split('/').pop()}.png` });
-    result[url] = await p.evaluate(() => ({
-      editor: document.querySelector('#ed')?.innerText, frameText: document.querySelector('#same')?.contentDocument?.querySelector('#ta')?.value,
-      frameEditor: document.querySelector('#same')?.contentDocument?.querySelector('#fed')?.innerText,
-      title: document.querySelector('#t')?.value, notes: document.querySelector('#n')?.value,
-      canGoBack: history.length > 1 }));
+    result[url] = await p.evaluate(S.readBack);
   }
   console.log('survived:', JSON.stringify(result));
   mark('end');

@@ -88,9 +88,7 @@ pub enum Shortcut {
     FindNext,
     FindPrevious,
     /// Zoom the page in, out, or back to 100% (Ctrl+=, Ctrl+-, Ctrl+0).
-    ZoomIn,
-    ZoomOut,
-    ZoomReset,
+    Zoom(Zoom),
     /// Reopen the last closed tab (Ctrl+Shift+T).
     ReopenTab,
     /// Print the page (Ctrl+P).
@@ -107,8 +105,8 @@ pub enum Zoom {
 }
 
 /// Matches of the last search in a page: how many, and which is selected
-/// (counted from 1; 0 while there are none).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// (counted from 1; 0 while there are none). The find bar shows it as is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct FindResult {
     pub count: u32,
     pub active: u32,
@@ -212,6 +210,10 @@ impl Shared {
 
     fn restores(&self) -> MutexGuard<'_, HashMap<TabId, PageSnapshot>> {
         self.restores.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn found(&self) -> MutexGuard<'_, HashMap<TabId, FindResult>> {
+        self.found.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Browsers that exist right now, tabs and UI alike.
@@ -599,20 +601,11 @@ impl CefEngine {
         if let Ok(host) = self.host(tab) {
             host.stop_finding(0);
         }
-        self.shared
-            .found
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&tab);
+        self.shared.found().remove(&tab);
     }
 
     pub fn find_result(&self, tab: TabId) -> Option<FindResult> {
-        self.shared
-            .found
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&tab)
-            .copied()
+        self.shared.found().get(&tab).copied()
     }
 
     /// Zoom the tab's page. Chromium keeps the level for the site while the
@@ -1776,11 +1769,7 @@ wrap_find_handler! {
                 count: u32::try_from(count).unwrap_or(0),
                 active: u32::try_from(active_match_ordinal).unwrap_or(0),
             };
-            self.shared
-                .found
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(self.tab, result);
+            self.shared.found().insert(self.tab, result);
             (self.shared.on_reply)(self.shared.window);
         }
     }
@@ -1895,9 +1884,9 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
         (0x47, true) => Some(Shortcut::FindPrevious),
         (0x50, false) => Some(Shortcut::Print), // P
         // = and + share a key (Shift or not); the keypad has its own.
-        (0xBB | 0x6B, _) => Some(Shortcut::ZoomIn),
-        (0xBD | 0x6D, false) => Some(Shortcut::ZoomOut),
-        (0x30 | 0x60, false) => Some(Shortcut::ZoomReset),
+        (0xBB | 0x6B, _) => Some(Shortcut::Zoom(Zoom::In)),
+        (0xBD | 0x6D, false) => Some(Shortcut::Zoom(Zoom::Out)),
+        (0x30 | 0x60, false) => Some(Shortcut::Zoom(Zoom::Reset)),
         (0x57, false) => Some(Shortcut::CloseTab), // W
         (0x09, false) => Some(Shortcut::NextTab),  // Tab
         (0x09, true) => Some(Shortcut::PreviousTab),
@@ -1944,14 +1933,14 @@ mod tests {
             shortcut_for(ctrl | shift, 0x47),
             Some(Shortcut::FindPrevious)
         );
-        assert_eq!(shortcut_for(ctrl, 0xBB), Some(Shortcut::ZoomIn));
+        assert_eq!(shortcut_for(ctrl, 0xBB), Some(Shortcut::Zoom(Zoom::In)));
         assert_eq!(
             shortcut_for(ctrl | shift, 0xBB),
-            Some(Shortcut::ZoomIn),
+            Some(Shortcut::Zoom(Zoom::In)),
             "Ctrl++"
         );
-        assert_eq!(shortcut_for(ctrl, 0x6D), Some(Shortcut::ZoomOut));
-        assert_eq!(shortcut_for(ctrl, 0x30), Some(Shortcut::ZoomReset));
+        assert_eq!(shortcut_for(ctrl, 0x6D), Some(Shortcut::Zoom(Zoom::Out)));
+        assert_eq!(shortcut_for(ctrl, 0x30), Some(Shortcut::Zoom(Zoom::Reset)));
         assert_eq!(shortcut_for(ctrl | shift, 0x54), Some(Shortcut::ReopenTab));
         assert_eq!(shortcut_for(ctrl, 0x50), Some(Shortcut::Print));
         assert_eq!(shortcut_for(0, 0x46), None, "plain F is typing");
@@ -2050,7 +2039,7 @@ mod tests {
         );
         assert_eq!(
             shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x30),
-            Some(Shortcut::ZoomReset),
+            Some(Shortcut::Zoom(Zoom::Reset)),
             "Ctrl+0 is not a workspace"
         );
         let altgr = EVENTFLAG_CONTROL_DOWN | EVENTFLAG_ALT_DOWN;

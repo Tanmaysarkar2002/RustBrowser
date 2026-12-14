@@ -30,12 +30,8 @@ def load(prefix):
 MB = 1024 * 1024 / 1e6  # monitor.py writes MiB
 
 
-def window(rows, a, b):
-    return [r for r in rows if a <= r['at'] < b]
-
-
 def phase(rows, a, b):
-    w = window(rows, a, b)
+    w = [r for r in rows if a <= r['at'] < b]
     if not w:
         return None
     pss = [float(r['pss']) * MB for r in w]

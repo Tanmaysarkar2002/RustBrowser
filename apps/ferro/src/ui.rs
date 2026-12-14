@@ -475,10 +475,8 @@ pub enum UiCommand {
     NewTabRemoveSite {
         site: String,
     },
-    /// Zoom the active page (the toolbar's zoom button resets it).
-    Zoom {
-        step: ZoomStep,
-    },
+    /// Back to 100% (the toolbar's zoom level, clicked).
+    ZoomReset,
     /// Open the find bar (or select its text if open).
     Find,
     /// The find bar's text changed: search afresh.
@@ -512,27 +510,12 @@ pub enum LibraryView {
     Bookmarks,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ZoomStep {
-    In,
-    Out,
-    Reset,
-}
-
 /// What the find bar opens with.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct UiFindBar {
     pub private: bool,
     /// The last search in this window, selected so typing replaces it.
     pub q: String,
-}
-
-/// The find bar's match count: `active` of `count` (from 1).
-#[derive(Debug, Serialize, PartialEq)]
-pub struct UiFindResult {
-    pub count: u32,
-    pub active: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -917,12 +900,9 @@ mod tests {
     #[test]
     fn parses_everyday_commands() {
         assert_eq!(
-            parse_command(r#"{"cmd":"zoom","step":"reset"}"#).unwrap(),
-            UiCommand::Zoom {
-                step: ZoomStep::Reset
-            }
+            parse_command(r#"{"cmd":"zoom_reset"}"#).unwrap(),
+            UiCommand::ZoomReset
         );
-        assert!(parse_command(r#"{"cmd":"zoom","step":"sideways"}"#).is_err());
         assert_eq!(parse_command(r#"{"cmd":"find"}"#).unwrap(), UiCommand::Find);
         assert_eq!(
             parse_command(r#"{"cmd":"find_query","q":"needle"}"#).unwrap(),
