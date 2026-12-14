@@ -1,12 +1,30 @@
+# Ferro's side of the session in chrome-run.js, as input for run.sh: tabs are
+# opened as a user would (Ctrl+T, address, Enter). Coordinates assume a
+# 1280x800 display and the default sidebar width.
 mark start
+key ctrl+l
+type https://github.com/rust-lang/rust
+key Return
 sleep 12
-click 120 194
+key ctrl+t
+key ctrl+l
+type https://www.youtube.com/watch?v=jNQXAC9IVRw
+key Return
 sleep 12
-click 120 232
+key ctrl+t
+key ctrl+l
+type https://gitlab.com/explore/projects
+key Return
 sleep 12
-click 120 270
+key ctrl+t
+key ctrl+l
+type https://tanmaysarkar.dev
+key Return
 sleep 12
-click 120 308
+key ctrl+t
+key ctrl+l
+type http://127.0.0.1:8765/editor.html
+key Return
 sleep 3
 click 560 198
 key End
@@ -19,14 +37,20 @@ click 700 394
 key End
 type , edited
 sleep 9
-click 120 346
+key ctrl+t
+key ctrl+l
+type http://127.0.0.1:8765/form.html
+key Return
 sleep 3
 click 540 174
 type Trip to Ladakh
 click 660 270
 type Day 1: Leh, acclimatise. Day 2: Khardung La.
 sleep 9
-click 120 384
+key ctrl+t
+key ctrl+l
+type http://127.0.0.1:8765/article.html
+key Return
 sleep 12
 mark loaded
 sleep 150
@@ -42,5 +66,3 @@ click 120 346
 sleep 6
 shot form
 mark end
-quit
-sleep 4
