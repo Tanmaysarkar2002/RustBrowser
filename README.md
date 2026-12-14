@@ -20,7 +20,7 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 > - private windows (Ctrl+Shift+N): each has its own in-memory profile, and nothing in it is saved ([ADR 0010](docs/adr/0010-private-windows.md));
 > - tab freezing and discarding, where a discarded tab keeps its form fields, rich-text editors, scroll position ([ADR 0005](docs/adr/0005-page-snapshots.md)) and back/forward history ([ADR 0008](docs/adr/0008-saved-history.md)). These survive a restart, encrypted with a key kept in the OS keychain ([ADR 0009](docs/adr/0009-encrypted-page-state.md)).
 >
-> Measured against Chrome 158 on the same session: 428 MB vs 1,136 MB after discarding background tabs, and rich-text editors survive the discard ([benchmark](docs/benchmarks/ferro-vs-chrome.md)).
+> Measured against Chrome 158 on the same session, median of 3 runs each: 906 MB vs 1,205 MB with 7 tabs open, and 456 MB vs 1,045 MB after discarding the background tabs. Rich-text editors survive Ferro's discard and not Chrome's ([benchmark](docs/benchmarks/ferro-vs-chrome.md)).
 >
 > macOS packaging is next, after the first Windows run. See [S1](docs/spikes/S1-cef-shell.md) and [S2](docs/spikes/S2-lifecycle.md).
 
