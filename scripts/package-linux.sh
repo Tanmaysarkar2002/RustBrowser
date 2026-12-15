@@ -17,8 +17,16 @@ out=dist
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
-for f in ferro libcef.so chrome-sandbox icudtl.dat resources.pak v8_context_snapshot.bin locales; do
-    [ -e "$target/$f" ] || { echo "missing $target/$f (cargo build --release -p ferro first)" >&2; exit 1; }
+[ -x "$target/ferro" ] || { echo "no $target/ferro (cargo build --release -p ferro first)" >&2; exit 1; }
+# CEF's runtime files, where cef-dll-sys unpacked them (it records the
+# folder as CEF_DIR). It also copies them next to the binary, but finds that
+# folder by counting up from its own output folder, which newer Cargo
+# versions nest deeper.
+newest=$(find "$(dirname "$target")" -path '*cef-dll-sys*' -name output -printf '%T@ %p\n' \
+    | sort -rn | sed -n '1s/^[^ ]* //p')
+cef=$([ -n "$newest" ] && sed -n 's/^cargo::metadata=CEF_DIR=//p' "$newest" || true)
+for f in libcef.so chrome-sandbox icudtl.dat resources.pak v8_context_snapshot.bin locales CREDITS.html; do
+    [ -e "$cef/$f" ] || { echo "no CEF runtime file $f (CEF_DIR=${cef:-not found})" >&2; exit 1; }
 done
 
 stage=$(mktemp -d)
@@ -29,17 +37,18 @@ trap 'rm -rf "$stage"' EXIT
 # has them.
 app=$stage/ferro
 mkdir -p "$app"
-cp -r "$target/locales" "$app/"
-for f in ferro libcef.so chrome-sandbox icudtl.dat resources.pak chrome_100_percent.pak \
+cp "$target/ferro" "$app/"
+cp -r "$cef/locales" "$app/"
+for f in libcef.so chrome-sandbox icudtl.dat resources.pak chrome_100_percent.pak \
     chrome_200_percent.pak v8_context_snapshot.bin libEGL.so libGLESv2.so \
     libvk_swiftshader.so vk_swiftshader_icd.json libvulkan.so.1; do
-    [ -e "$target/$f" ] && cp "$target/$f" "$app/"
+    [ -e "$cef/$f" ] && cp "$cef/$f" "$app/"
 done
 # CEF ships libcef.so with debug symbols (about 1.5 GB); users need none.
 strip --strip-unneeded "$app/ferro" "$app"/*.so*
 cp LICENSE-MIT LICENSE-APACHE "$app/"
 # Chromium's and CEF's licences, as CEF ships them.
-cp "$target/CREDITS.html" "$app/CREDITS-chromium.html"
+cp "$cef/CREDITS.html" "$app/CREDITS-chromium.html"
 cp apps/ferro/assets/logo-256.png "$app/ferro.png"
 
 mkdir -p "$out"

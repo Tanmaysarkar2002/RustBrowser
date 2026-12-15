@@ -35,8 +35,19 @@ if ($LASTEXITCODE -ne 0) { throw "cargo failed ($LASTEXITCODE)" }
 
 $target = Join-Path "target" $buildProfile
 if (-not (Test-Path (Join-Path $target "ferro.dll"))) { throw "no ferro.dll in $target" }
-# cef-dll-sys copies CEF's Release and Resources files next to the build.
-if (-not (Test-Path (Join-Path $target "libcef.dll"))) { throw "no CEF files in $target" }
+# CEF's runtime files, where cef-dll-sys unpacked them: it records the folder
+# as CEF_DIR in its build output. (It also copies them next to the build, but
+# finds that folder by counting up from its own output folder, which newer
+# Cargo versions nest deeper.)
+$cef = $null
+$newest = Get-ChildItem -Recurse -File -Filter output "target" |
+    Where-Object { $_.FullName -like "*cef-dll-sys*" } |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($newest) {
+    $line = Select-String -Path $newest.FullName -Pattern '^cargo::metadata=CEF_DIR=(.*)$' | Select-Object -First 1
+    if ($line) { $cef = $line.Matches[0].Groups[1].Value.Trim() }
+}
+if (-not $cef -or -not (Test-Path (Join-Path $cef "libcef.dll"))) { throw "no CEF files (CEF_DIR=$cef)" }
 
 # Start clean, so files from an older CEF never linger.
 if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
@@ -56,13 +67,13 @@ $cefFiles = @(
     "resources.pak", "chrome_100_percent.pak", "chrome_200_percent.pak"
 )
 foreach ($f in $cefFiles) {
-    $src = Join-Path $target $f
+    $src = Join-Path $cef $f
     # Not every CEF build has every optional file (dxcompiler.dll is recent).
     if (Test-Path $src) { Copy-Item $src $Out }
 }
-Copy-Item -Recurse (Join-Path $target "locales") $Out
+Copy-Item -Recurse (Join-Path $cef "locales") $Out
 # Chromium's and CEF's licences, as CEF ships them.
-$credits = Join-Path $target "CREDITS.html"
+$credits = Join-Path $cef "CREDITS.html"
 if (Test-Path $credits) { Copy-Item $credits (Join-Path $Out "CREDITS-chromium.html") }
 
 Copy-Item (Join-Path $target "ferro.dll") $Out
@@ -70,7 +81,7 @@ $pdb = Join-Path $target "ferro.pdb"
 if (Test-Path $pdb) { Copy-Item $pdb $Out }
 
 $hostExe = if ($Console) { "bootstrapc.exe" } else { "bootstrap.exe" }
-Copy-Item (Join-Path $target $hostExe) (Join-Path $Out "ferro.exe")
+Copy-Item (Join-Path $cef $hostExe) (Join-Path $Out "ferro.exe")
 
 # Give the host Ferro's icon and name, in place of CEF's, for Explorer, the
 # taskbar and Task Manager. Only its resources change, never its code.
