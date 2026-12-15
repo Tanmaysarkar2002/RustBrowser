@@ -23,6 +23,7 @@ edition = "2024"
 rust-version = "1.85"
 repository = "https://github.com/Tanmaysarkar2002/RustBrowser"
 publish = false
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 rb-core = { path = "crates/rb-core" }

@@ -61,6 +61,9 @@ foreach ($f in $cefFiles) {
     if (Test-Path $src) { Copy-Item $src $Out }
 }
 Copy-Item -Recurse (Join-Path $target "locales") $Out
+# Chromium's and CEF's licences, as CEF ships them.
+$credits = Join-Path $target "CREDITS.html"
+if (Test-Path $credits) { Copy-Item $credits (Join-Path $Out "CREDITS-chromium.html") }
 
 Copy-Item (Join-Path $target "ferro.dll") $Out
 $pdb = Join-Path $target "ferro.pdb"

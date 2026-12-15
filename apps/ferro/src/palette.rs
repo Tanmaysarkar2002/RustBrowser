@@ -418,7 +418,7 @@ pub fn results(query: &str, ctx: &Context) -> Vec<Item> {
     for t in &ctx.tabs {
         let by_title = fuzzy(q, &t.title);
         let by_url = fuzzy(q, &ui::display_url(&t.url)).map(|s| s - 2);
-        if let Some(score) = by_title.max(by_url).filter(|s| *s > 0) {
+        if let Some(score) = by_title.max(by_url).filter(|s| *s >= MIN_SCORE) {
             // The tab already showing is the least useful one to switch to.
             let score = if Some(t.id) == ctx.active {
                 score - 15
@@ -438,14 +438,14 @@ pub fn results(query: &str, ctx: &Context) -> Vec<Item> {
             .split(' ')
             .any(|k| k.starts_with(&lower))
             .then_some(20);
-        if let Some(score) = by_title.max(by_keyword).filter(|s| *s > 0) {
+        if let Some(score) = by_title.max(by_keyword).filter(|s| *s >= MIN_SCORE) {
             scored.push((score, 1, c.item(title)));
         }
     }
     for (id, name) in &ctx.other_workspaces {
         let by_name = fuzzy(q, name);
         let by_word = "workspace".starts_with(&lower).then_some(15);
-        if let Some(score) = by_name.max(by_word).filter(|s| *s > 0) {
+        if let Some(score) = by_name.max(by_word).filter(|s| *s >= MIN_SCORE) {
             scored.push((score, 2, workspace_item(*id, name)));
         }
     }
@@ -525,6 +525,10 @@ pub fn resolve(id: &str, query: &str, ctx: &Context) -> Option<Action> {
         _ => None,
     }
 }
+
+/// Weaker fuzzy matches are letters scattered across unrelated words
+/// ("git" in "Forget permissions for this site" scores 1).
+const MIN_SCORE: i32 = 5;
 
 /// Fuzzy match score of `query` in `text`, or `None` if the letters of the
 /// query (spaces ignored) do not all appear in order.
@@ -744,6 +748,9 @@ mod tests {
         assert!(fuzzy("rpl", "Rust Programming Language") > fuzzy("rpl", "bureau of parallel"));
         assert!(fuzzy("form", "Form with unsaved work") > fuzzy("form", "platform news"));
         assert_eq!(fuzzy("xyz", "Rust"), None);
+        assert!(fuzzy("git", "Forget permissions for this site") < Some(MIN_SCORE));
+        assert!(fuzzy("tub", "YouTube") >= Some(MIN_SCORE));
+        assert!(fuzzy("x", "Firefox") >= Some(MIN_SCORE));
         assert_eq!(fuzzy("", "Rust"), None);
     }
 

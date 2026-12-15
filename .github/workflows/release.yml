@@ -1,0 +1,115 @@
+name: Release
+
+# Run by hand (Actions → Release → Run workflow). Builds Ferro for Linux and
+# Windows, checks that each package installs and runs, and puts them in a
+# draft release that only maintainers see until it is published.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, without the v (e.g. 0.1.0)
+        required: true
+        default: 0.1.0
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  linux:
+    # The oldest supported Ubuntu: the binary then runs on newer systems too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Build
+        run: cargo build --release --locked -p ferro
+      - name: Package
+        run: ./scripts/package-linux.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+
+  linux-check:
+    # Install the .deb on a clean system of each kind and run a scripted
+    # session: open pages, freeze, discard and restore them, then quit.
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+      - name: Install
+        run: sudo apt-get update && sudo apt-get install -y ./ferro_${VERSION}_amd64.deb xvfb
+      - name: Run
+        timeout-minutes: 10
+        run: |
+          xvfb-run -a ferro --scenario=s2 --scenario-out="$RUNNER_TEMP/report.md" \
+            --urls=https://example.com/,https://www.rust-lang.org/learn 2>&1 | tail -40
+          cat "$RUNNER_TEMP/report.md"
+          # The page's row, with a figure in every column: it ran through
+          # every step, discarded and restored included.
+          grep -E '^\| learn \|' "$RUNNER_TEMP/report.md" | grep -qv '–'
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build tools
+        run: choco install -y ninja innosetup
+      - name: Build
+        run: .\scripts\bundle-windows.ps1 -Release
+      - name: Installer
+        run: iscc /DAppVersion=$env:VERSION packaging\windows\ferro.iss
+      - name: Install and run
+        timeout-minutes: 10
+        run: |
+          $setup = "dist\ferro-$env:VERSION-windows-x64-setup.exe"
+          Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+          $exe = "$env:ProgramFiles\Ferro\ferro.exe"
+          if (-not (Test-Path $exe)) { throw "not installed" }
+          $report = Join-Path $env:RUNNER_TEMP "report.md"
+          $p = Start-Process $exe -PassThru -Wait -ArgumentList `
+            "--scenario=s2", "--scenario-out=$report", "--urls=https://example.com/,https://www.rust-lang.org/learn"
+          Get-Content $report
+          $row = Select-String -Path $report -Pattern '^\| learn \|' -Encoding utf8
+          if (-not $row -or $row.Line.Contains([string][char]0x2013)) { throw "the session did not finish (exit $($p.ExitCode))" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*-setup.exe
+          if-no-files-found: error
+
+  draft:
+    needs: [linux-check, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && sha256sum * > SHA256SUMS.txt && cd ..
+          gh release create "v$VERSION" dist/* --draft --target "$GITHUB_SHA" \
+            --title "Ferro $VERSION" --notes-file packaging/release-notes.md

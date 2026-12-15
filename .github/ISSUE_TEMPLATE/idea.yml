@@ -1,0 +1,11 @@
+name: Idea or improvement
+description: Something that could be better, faster or nicer.
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would make Ferro better?
+      description: What you'd like, and the problem it solves for you.
+    validations:
+      required: true

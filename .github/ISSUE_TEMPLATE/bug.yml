@@ -1,0 +1,47 @@
+name: Something is broken
+description: A crash, a page that doesn't work, lost text, anything wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for trying Ferro and taking the time to report this. Please leave out anything private (addresses of private pages, what you typed, account names).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen again?
+      placeholder: |
+        1. Open a public page, such as https://www.wikipedia.org/
+        2. Type something into the search box
+        3. Switch to another tab and wait 5 minutes
+    validations:
+      required: false
+  - type: dropdown
+    id: os
+    attributes:
+      label: System
+      options:
+        - Windows 11
+        - Windows 10
+        - Ubuntu
+        - Debian
+        - Other Linux
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ferro version
+      description: From Settings, at the bottom.
+      placeholder: "0.1.0"
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots help a lot.

@@ -2,7 +2,7 @@
 
 A memory-efficient, privacy-first, developer-friendly desktop browser. It uses Chromium's engine through CEF, and a **Rust core** owns the browser layer: the tab lifecycle and memory policy, privacy filtering, sessions, process supervision, and DevTools integration.
 
-> **Status: Phase 1 spikes.** The Rust core builds and is tested. The CEF shell runs on Linux (sandboxed). The Windows port (sandboxed, through CEF's sandbox host) builds and awaits its first run: see [docs/windows.md](docs/windows.md) and [ADR 0013](docs/adr/0013-windows-sandbox-host.md). It has:
+> **Status: Phase 1 spikes.** The Rust core builds and is tested. The CEF shell runs on Linux (sandboxed). The Windows port (sandboxed, through CEF's sandbox host) builds and runs; its full test checklist is still open: see [docs/windows.md](docs/windows.md) and [ADR 0013](docs/adr/0013-windows-sandbox-host.md). It has:
 >
 > - a live tab sidebar with pinned tabs and a right-click menu (pin, never sleep, close);
 > - a menu on the logo at the top of the sidebar (click or right-click it) for everything else (new tab, private window, reopening a closed tab, history, bookmarks, downloads, find in page, print, DevTools, settings), with each command's shortcut shown beside it;
@@ -24,6 +24,20 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 > Measured against Chrome 158 on the same session, median of 3 runs each: 906 MB vs 1,205 MB with 7 tabs open, and 456 MB vs 1,045 MB after discarding the background tabs. Rich-text editors survive Ferro's discard and not Chrome's ([benchmark](docs/benchmarks/ferro-vs-chrome.md)).
 >
 > macOS packaging is next, after the first Windows run. See [S1](docs/spikes/S1-cef-shell.md) and [S2](docs/spikes/S2-lifecycle.md).
+
+## Install
+
+Download the latest version from [Releases](https://github.com/Tanmaysarkar2002/RustBrowser/releases):
+
+- **Windows 10 or 11 (64-bit):** run `ferro-…-windows-x64-setup.exe`. The installer isn't signed yet, so SmartScreen may warn you: choose **More info**, then **Run anyway**.
+- **Ubuntu, Debian and their relatives (64-bit):** `sudo apt install ./ferro_…_amd64.deb`, then start Ferro from your applications or run `ferro`.
+- **Other Linux distributions:** extract `ferro-…-linux-x64.tar.gz` and follow `INSTALL.txt` inside.
+
+**Known limits:** no extensions, sync or macOS version yet; Ferro can't be made the default browser yet; updates aren't automatic. History and bookmarks are saved only with a system keychain (Credential Manager, GNOME Keyring or KWallet); without one they last until Ferro closes.
+
+Found something wrong, or have an idea? [Open an issue](https://github.com/Tanmaysarkar2002/RustBrowser/issues/new/choose).
+
+Releases are built by the [Release workflow](.github/workflows/release.yml): it builds both systems, installs each package on a clean machine, runs a scripted session (open, freeze, discard, restore, quit), and drafts the release. Packaging: [`scripts/package-linux.sh`](scripts/package-linux.sh), [`packaging/windows/ferro.iss`](packaging/windows/ferro.iss).
 
 ## UI concept
 
@@ -78,3 +92,7 @@ Ad blocking fetches its lists on the first run. To use fixed lists instead (as t
 - Spikes: [S1 CEF shell](docs/spikes/S1-cef-shell.md) · [S2 lifecycle memory](docs/spikes/S2-lifecycle.md) · [S3 privacy hook](docs/spikes/S3-privacy-hook.md)
 
 Reference browsers (Dia, Firefox, Brave, Chrome) are behavioural references only. No code, names or branding are copied.
+
+## License
+
+Ferro is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Unless you state otherwise, any contribution you submit for inclusion in Ferro is licensed the same way, without any additional terms. Chromium and CEF keep their own licences, which ship with every download (`CREDITS-chromium.html`).
