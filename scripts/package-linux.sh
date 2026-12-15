@@ -18,13 +18,14 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
 [ -x "$target/ferro" ] || { echo "no $target/ferro (cargo build --release -p ferro first)" >&2; exit 1; }
-# CEF's runtime files, where cef-dll-sys unpacked them (it records the
-# folder as CEF_DIR). It also copies them next to the binary, but finds that
-# folder by counting up from its own output folder, which newer Cargo
-# versions nest deeper.
-newest=$(find "$(dirname "$target")" -path '*cef-dll-sys*' -name output -printf '%T@ %p\n' \
-    | sort -rn | sed -n '1s/^[^ ]* //p')
-cef=$([ -n "$newest" ] && sed -n 's/^cargo::metadata=CEF_DIR=//p' "$newest" || true)
+# CEF's runtime files, where cef-dll-sys unpacked them: in its build-script
+# output folder, which Cargo reports. (It also copies them next to the
+# binary, but finds that folder by counting up from its output folder, and
+# newer Cargo versions lay build folders out differently.)
+cef_out=$(cargo build --release --locked -p ferro --message-format=json 2>/dev/null \
+    | jq -r 'select(.reason=="build-script-executed" and (.package_id|contains("cef-dll-sys"))) | .out_dir')
+cef=
+for d in "$cef_out"/cef_*/; do [ -e "$d/libcef.so" ] && cef=${d%/}; done
 for f in libcef.so chrome-sandbox icudtl.dat resources.pak v8_context_snapshot.bin locales CREDITS.html; do
     [ -e "$cef/$f" ] || { echo "no CEF runtime file $f (CEF_DIR=${cef:-not found})" >&2; exit 1; }
 done

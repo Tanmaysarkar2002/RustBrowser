@@ -28,24 +28,29 @@ if ($null -eq $Console) { $Console = -not $Release }
 
 # ferro as a DLL. Only this build asks for a cdylib, so Linux builds do not
 # link an unneeded shared library.
-$cargoArgs = @("rustc", "-p", "ferro", "--lib", "--crate-type", "cdylib")
+# Cargo's messages come back as JSON (errors still print as usual), to learn
+# where cef-dll-sys unpacked CEF.
+$cargoArgs = @("rustc", "-p", "ferro", "--lib", "--crate-type", "cdylib",
+    "--message-format=json-render-diagnostics")
 if ($Release) { $cargoArgs += "--release" }
-& cargo @cargoArgs
+$messages = & cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) { throw "cargo failed ($LASTEXITCODE)" }
 
 $target = Join-Path "target" $buildProfile
 if (-not (Test-Path (Join-Path $target "ferro.dll"))) { throw "no ferro.dll in $target" }
-# CEF's runtime files, where cef-dll-sys unpacked them: it records the folder
-# as CEF_DIR in its build output. (It also copies them next to the build, but
-# finds that folder by counting up from its own output folder, which newer
-# Cargo versions nest deeper.)
+# CEF's runtime files, where cef-dll-sys unpacked them: in its build-script
+# output folder, which Cargo reports. (It also copies them next to the build,
+# but finds that folder by counting up from its output folder, and newer
+# Cargo versions lay build folders out differently.)
 $cef = $null
-$newest = Get-ChildItem -Recurse -File -Filter output "target" |
-    Where-Object { $_.FullName -like "*cef-dll-sys*" } |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if ($newest) {
-    $line = Select-String -Path $newest.FullName -Pattern '^cargo::metadata=CEF_DIR=(.*)$' | Select-Object -First 1
-    if ($line) { $cef = $line.Matches[0].Groups[1].Value.Trim() }
+foreach ($m in $messages) {
+    if (-not $m.StartsWith("{")) { continue }
+    $msg = $m | ConvertFrom-Json
+    if ($msg.reason -eq "build-script-executed" -and $msg.package_id -like "*cef-dll-sys*") {
+        $cef = Get-ChildItem -Directory (Join-Path $msg.out_dir "cef_*") |
+            Where-Object { Test-Path (Join-Path $_.FullName "libcef.dll") } |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
 }
 if (-not $cef -or -not (Test-Path (Join-Path $cef "libcef.dll"))) { throw "no CEF files (CEF_DIR=$cef)" }
 
