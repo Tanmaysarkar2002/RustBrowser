@@ -1,0 +1,55 @@
+# Offers each published release to winget, Windows' package manager, so
+# people can run `winget install Ferro`: it writes the package's manifests
+# and opens a pull request for them on microsoft/winget-pkgs, which
+# Microsoft's checks and moderators review. See docs/winget.md, including
+# the WINGET_TOKEN secret this needs.
+name: winget
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Published release to submit, e.g. 0.1.0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  submit:
+    runs-on: windows-2022
+    env:
+      VERSION: ${{ inputs.version || github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Manifests
+        shell: bash
+        run: |
+          version=${VERSION#v}
+          gh release download "v$version" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP"
+          sha=$(awk -v f="ferro-$version-windows-x64-setup.exe" '$2 == f { print $1 }' "$RUNNER_TEMP/SHA256SUMS.txt")
+          [ -n "$sha" ] || { echo "no installer checksum in SHA256SUMS.txt" >&2; exit 1; }
+          ./scripts/winget-manifests.sh "$version" "$sha" dist/winget
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winget-manifests
+          path: dist/winget
+
+      - name: Submit to winget-pkgs
+        if: env.WINGET_TOKEN != ''
+        run: |
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          .\wingetcreate.exe submit --token $env:WINGET_TOKEN `
+            --prtitle "Tanmaysarkar2002.Ferro version $env:VERSION" dist\winget
+          if ($LASTEXITCODE -ne 0) { throw "wingetcreate failed ($LASTEXITCODE)" }
+
+      - name: No token
+        if: env.WINGET_TOKEN == ''
+        run: echo "::warning::No WINGET_TOKEN secret, so the manifests were only saved as an artifact (see docs/winget.md)."

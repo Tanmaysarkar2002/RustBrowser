@@ -29,7 +29,7 @@ A memory-efficient, privacy-first, developer-friendly desktop browser. It uses C
 
 Download the latest version from [Releases](https://github.com/Tanmaysarkar2002/RustBrowser/releases):
 
-- **Windows 10 or 11 (64-bit):** run `ferro-…-windows-x64-setup.exe`. The installer isn't signed yet, so SmartScreen may warn you: choose **More info**, then **Run anyway**.
+- **Windows 10 or 11 (64-bit):** run `ferro-…-windows-x64-setup.exe`. The installer isn't signed yet, so SmartScreen may warn you: choose **More info**, then **Run anyway**. Ferro is on its way to winget too: once Microsoft accepts it, `winget install Ferro` installs it with no warning ([docs/winget.md](docs/winget.md)).
 - **Ubuntu, Debian and their relatives (64-bit):** `sudo apt install ./ferro_…_amd64.deb`, then start Ferro from your applications or run `ferro`.
 - **Other Linux distributions:** extract `ferro-…-linux-x64.tar.gz` and follow `INSTALL.txt` inside.
 
@@ -37,7 +37,7 @@ Download the latest version from [Releases](https://github.com/Tanmaysarkar2002/
 
 Found something wrong, or have an idea? [Open an issue](https://github.com/Tanmaysarkar2002/RustBrowser/issues/new/choose).
 
-Releases are built by the [Release workflow](.github/workflows/release.yml): it builds both systems, installs each package on a clean machine, runs a scripted session (open, freeze, discard, restore, quit), and drafts the release. Packaging: [`scripts/package-linux.sh`](scripts/package-linux.sh), [`packaging/windows/ferro.iss`](packaging/windows/ferro.iss).
+Releases are built by the [Release workflow](.github/workflows/release.yml): it builds both systems, installs each package on a clean machine, runs a scripted session (open, freeze, discard, restore, quit), and drafts the release. Packaging: [`scripts/package-linux.sh`](scripts/package-linux.sh), [`packaging/windows/ferro.iss`](packaging/windows/ferro.iss). Publishing a release starts the [winget workflow](.github/workflows/winget.yml), which offers it to Windows' package manager.
 
 ## UI concept
 
