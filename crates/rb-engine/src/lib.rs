@@ -137,6 +137,14 @@ pub enum EngineEvent {
         tab: TabId,
         open: bool,
     },
+    /// The page in `opener` asked for a new window or tab (a target=_blank
+    /// link, window.open). The engine refuses the window itself: the core
+    /// opens `url` as a tab next to the opener, shown unless `background`.
+    OpenRequested {
+        opener: TabId,
+        url: String,
+        background: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

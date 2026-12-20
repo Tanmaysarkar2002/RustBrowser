@@ -45,6 +45,13 @@ pub struct MockEngine {
     events: Vec<EngineEvent>,
 }
 
+impl MockEngine {
+    /// Queue an event as if the page had caused it.
+    pub fn emit(&mut self, event: EngineEvent) {
+        self.events.push(event);
+    }
+}
+
 impl Default for MockEngine {
     fn default() -> Self {
         Self {

@@ -1545,6 +1545,41 @@ wrap_life_span_handler! {
     }
 
     impl LifeSpanHandler {
+        // A page asking for a new window (target=_blank, window.open) gets a
+        // Ferro tab instead. Left to itself, Chromium would open a bare
+        // window with no address bar, sharing this tab's client, so its
+        // events would land on this tab. The new tab has no window.opener:
+        // sign-in popups that talk back to their opener need it, and are a
+        // known gap. Without a click (user_gesture), nothing opens, as
+        // Chrome's popup blocker does.
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: i32,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            user_gesture: i32,
+            _popup_features: Option<&PopupFeatures>,
+            _window_info: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut i32>,
+        ) -> i32 {
+            let url = target_url.map(|u| u.to_string()).unwrap_or_default();
+            if user_gesture == 0 {
+                debug!(tab = %self.tab, "popup without a click blocked");
+            } else if !is_web_url(&url) {
+                debug!(tab = %self.tab, "popup to a non-web address refused");
+            } else {
+                let background = target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB;
+                self.shared.push(EngineEvent::OpenRequested { opener: self.tab, url, background });
+            }
+            1
+        }
+
         fn on_after_created(&self, _browser: Option<&mut Browser>) {
             self.shared.live.fetch_add(1, Ordering::AcqRel);
             self.shared.push(EngineEvent::ViewCreated { tab: self.tab });
@@ -1675,6 +1710,12 @@ wrap_life_span_handler! {
             }
         }
     }
+}
+
+/// An address a page may open in a new tab.
+fn is_web_url(url: &str) -> bool {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
 }
 
 /// Window names the UI uses for its child views.
@@ -2134,6 +2175,17 @@ mod tests {
         assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x4F), None, "Ctrl+O");
         assert_eq!(shortcut_for(0, 0x54), None);
         assert_eq!(shortcut_for(EVENTFLAG_CONTROL_DOWN, 0x41), None);
+    }
+
+    #[test]
+    fn pages_may_open_only_web_addresses() {
+        assert!(is_web_url("https://example.com/"));
+        assert!(is_web_url("HTTP://example.com/"));
+        assert!(!is_web_url("javascript:alert(1)"));
+        assert!(!is_web_url("file:///C:/Windows/win.ini"));
+        assert!(!is_web_url("about:blank"));
+        assert!(!is_web_url("data:text/html,hi"));
+        assert!(!is_web_url("ht\u{e9}tps://x"));
     }
 
     #[test]

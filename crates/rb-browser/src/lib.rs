@@ -384,6 +384,19 @@ impl<E: Engine> Browser<E> {
                     title,
                 });
             }
+            EngineEvent::OpenRequested {
+                opener,
+                url,
+                background,
+            } => {
+                let ws = self.tabs.tab(opener)?.workspace;
+                let id = self.tabs.open(ws, url, Some(opener), now)?;
+                if !background {
+                    if let Err(e) = self.activate(id, now) {
+                        warn!(%id, error = %e, "could not show a tab a page opened");
+                    }
+                }
+            }
             EngineEvent::DevToolsChanged { tab, open } => {
                 self.tabs.tab_mut(tab)?.signals.devtools_attached = open
             }
@@ -479,6 +492,37 @@ mod tests {
         // Removing the other workspace closes its views.
         b.remove_workspace(work).unwrap();
         assert!(!b.engine().views.contains_key(&w));
+    }
+
+    #[test]
+    fn a_page_opening_a_window_gets_a_tab_next_to_it() {
+        let (mut b, main) = browser();
+        let a = b.open(main, "https://a.example/", Millis::ZERO).unwrap();
+        let c = b.open(main, "https://c.example/", Millis::ZERO).unwrap();
+        b.activate(a, Millis::ZERO).unwrap();
+        b.engine_mut().emit(EngineEvent::OpenRequested {
+            opener: a,
+            url: "https://bg.example/".into(),
+            background: true,
+        });
+        b.pump_events(Millis(1));
+        let order = b.tabs().workspace(main).unwrap().order.clone();
+        assert_eq!(order.len(), 3);
+        assert_eq!((order[0], order[2]), (a, c));
+        let bg = order[1];
+        assert_eq!(b.tabs().tab(bg).unwrap().url, "https://bg.example/");
+        assert_eq!(b.tabs().tab(a).unwrap().state, TabState::Active);
+        // Shown: it becomes the active tab, and the opener stays loaded.
+        b.engine_mut().emit(EngineEvent::OpenRequested {
+            opener: a,
+            url: "https://fg.example/".into(),
+            background: false,
+        });
+        b.pump_events(Millis(2));
+        let fg = b.tabs().workspace(main).unwrap().order[1];
+        assert_eq!(b.tabs().tab(fg).unwrap().state, TabState::Active);
+        assert_eq!(b.engine().views[&fg].url, "https://fg.example/");
+        assert_eq!(b.tabs().tab(a).unwrap().state, TabState::Hidden);
     }
 
     #[test]
