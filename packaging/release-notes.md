@@ -2,6 +2,18 @@ Ferro is a desktop web browser written in Rust on top of Chromium (CEF). It puts
 
 This is an early release: please break it, and [tell us what went wrong](https://github.com/Tanmaysarkar2002/RustBrowser/issues/new/choose).
 
+## Fixed in 0.1.1
+
+From the first Windows test of 0.1.0:
+- The window can be maximized, minimized, resized and snapped.
+- Links and buttons that open a new window now open a normal tab with an address bar, instead of a bare window.
+- When a page fails to load, the address bar shows the address that failed, and no lock appears over an error page or a certificate problem.
+- Redirects and failed pages no longer fill your history and "Most visited".
+- Fullscreen video fills the screen, and Esc leaves it.
+- Keys typed right after Ctrl+T are no longer lost.
+- Built-in pages (New tab, Downloads, History, Settings) no longer have a dark band on Windows.
+- Chromium's own download bubble and "Restore pages?" message no longer appear.
+
 ## Install
 
 **Windows 10 or 11 (64-bit):** download `ferro-…-windows-x64-setup.exe` and run it.
