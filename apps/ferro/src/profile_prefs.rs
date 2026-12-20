@@ -19,9 +19,13 @@ use serde_json::{Map, Value, json};
 /// - `history.saving_disabled = true`: Chromium keeps no history database
 ///   of its own. Ferro keeps the history, encrypted (ADR 0012); Chromium's
 ///   would be a plaintext copy of every address visited.
-fn forced() -> [(&'static str, Value); 4] {
+/// - `download_bubble.partial_view_enabled = false`: Chromium's own
+///   download bubble stays shut (it opened on Windows, beside Ferro's
+///   downloads list, naming files by their partial `.crdownload` names).
+fn forced() -> [(&'static str, Value); 5] {
     [
         ("history.saving_disabled", json!(true)),
+        ("download_bubble.partial_view_enabled", json!(false)),
         ("browser.enable_spellchecking", json!(false)),
         ("spellcheck.dictionaries", json!([])),
         ("net.network_prediction_options", json!(2)),

@@ -1071,11 +1071,21 @@ impl Shell {
         self.screen_to_window(self.browser.engine().content_rect_in_screen())
     }
 
+    /// A screen rectangle in the window's coordinates (those of overlays).
+    /// Not minus the window's screen bounds: on Windows those include the
+    /// title bar and frame, which put overlays that far down and right.
     fn screen_to_window(&self, r: Rect) -> Rect {
-        let window = View::from(&self.window).bounds_in_screen();
+        let mut origin = Point { x: r.x, y: r.y };
+        if View::from(&self.window).convert_point_from_screen(Some(&mut origin)) == 0 {
+            let window = View::from(&self.window).bounds_in_screen();
+            origin = Point {
+                x: r.x - window.x,
+                y: r.y - window.y,
+            };
+        }
         Rect {
-            x: r.x - window.x,
-            y: r.y - window.y,
+            x: origin.x,
+            y: origin.y,
             ..r
         }
     }
@@ -2972,6 +2982,10 @@ const PRIVACY_SWITCHES: &[&str] = &[
     "disable-breakpad",
     "metrics-recording-only",
     "no-pings",
+    // Not a privacy switch: Chromium's "Restore pages? Chromium didn't shut
+    // down correctly" bubble. Ferro restores its own tabs (and appeared
+    // to show it mid-session on Windows).
+    "hide-crash-restore-bubble",
 ];
 
 /// Chromium features behind further startup traffic seen in a net-log (spike
