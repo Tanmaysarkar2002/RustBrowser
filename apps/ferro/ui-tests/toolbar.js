@@ -74,6 +74,13 @@ const prompt = (o = {}) => ({ id: 7, site: 'meet.example', text: 'use your camer
   check('close msg', JSON.stringify(sent.pop()) === JSON.stringify({ cmd: 'close_warning', close: true }));
   await p.click('#closewarn-keep');
   check('keep msg', JSON.stringify(sent.pop()) === JSON.stringify({ cmd: 'close_warning', close: false }));
+  const secLabel = () => p.locator('#security svg').getAttribute('aria-label');
+  await p.evaluate((s) => rb.render(s), state({ secure: true }));
+  check('lock on a secure page', (await secLabel()).startsWith('Connection is secure'));
+  await p.evaluate((s) => rb.render(s), state({ secure: false }));
+  check('no lock on an https error page', (await secLabel()).startsWith('Not secure'));
+  await p.evaluate((s) => rb.render(s), state({ url: 'http://plain.example/', secure: false }));
+  check('http is not secure', (await secLabel()).includes('not using HTTPS'));
   await p.evaluate((s) => rb.render(s), state({ zoom: 100 }));
   check('no zoom pill at 100%', !(await p.locator('#zoom').isVisible()));
   await p.evaluate((s) => rb.render(s), state({ zoom: 125 }));

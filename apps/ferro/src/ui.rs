@@ -20,6 +20,8 @@ pub struct UiState {
     pub can_forward: bool,
     /// Requests blocked on the active tab's current page.
     pub blocked: u32,
+    /// The active page came over HTTPS with a valid certificate.
+    pub secure: bool,
     pub shields: bool,
     /// DevTools is open for the active tab.
     pub devtools: bool,

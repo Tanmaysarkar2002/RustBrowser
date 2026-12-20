@@ -4,6 +4,8 @@
 //! intent (activate, open, close), policy decisions ([`rb_lifecycle::plan`])
 //! and engine events meet. It runs on the engine's UI thread.
 
+use std::collections::{HashMap, HashSet};
+
 use rb_core::{GroupId, Millis, TabId, TabState, WorkspaceId};
 use rb_engine::{Command, Engine, EngineError, EngineEvent};
 use rb_lifecycle::{Action, Policy, SystemInfo, plan};
@@ -61,6 +63,11 @@ pub struct Browser<E: Engine> {
     engine: E,
     policy: Policy,
     stats: Stats,
+    /// Tabs whose page is loading.
+    loading: HashSet<TabId>,
+    /// Tabs showing an error page, by the address that failed. Chromium
+    /// loads the error page after the failure: that load is no visit either.
+    failed: HashMap<TabId, String>,
 }
 
 impl<E: Engine> Browser<E> {
@@ -70,6 +77,8 @@ impl<E: Engine> Browser<E> {
             engine,
             policy,
             stats: Stats::default(),
+            loading: HashSet::new(),
+            failed: HashMap::new(),
         }
     }
 
@@ -372,9 +381,35 @@ impl<E: Engine> Browser<E> {
         pages: &mut Vec<PageChange>,
     ) -> Result<(), TabError> {
         match event {
+            // A visit is a page that loaded: redirects and failed loads pass
+            // through the address without being one. Address changes with
+            // no load (history.pushState, #fragments) are visits too.
             EngineEvent::UrlChanged { tab, url } => {
                 self.tabs.tab_mut(tab)?.url.clone_from(&url);
-                pages.push(PageChange::Visit { url });
+                self.failed.remove(&tab);
+                if !self.loading.contains(&tab) {
+                    pages.push(PageChange::Visit { url });
+                }
+            }
+            EngineEvent::LoadingChanged { tab, loading: true } => {
+                self.tabs.tab(tab)?;
+                self.loading.insert(tab);
+            }
+            EngineEvent::LoadingChanged {
+                tab,
+                loading: false,
+            } => {
+                self.loading.remove(&tab);
+                let url = &self.tabs.tab(tab)?.url;
+                if self.failed.get(&tab) != Some(url) {
+                    pages.push(PageChange::Visit { url: url.clone() });
+                }
+            }
+            // The address bar shows the address that failed, not the page
+            // before it.
+            EngineEvent::LoadFailed { tab, url } => {
+                self.tabs.tab_mut(tab)?.url.clone_from(&url);
+                self.failed.insert(tab, url);
             }
             EngineEvent::TitleChanged { tab, title } => {
                 let t = self.tabs.tab_mut(tab)?;
@@ -439,9 +474,11 @@ impl<E: Engine> Browser<E> {
                     }
                 }
             }
-            EngineEvent::ViewCreated { .. }
-            | EngineEvent::LoadingChanged { .. }
-            | EngineEvent::ViewClosed { .. } => {}
+            EngineEvent::ViewCreated { .. } => {}
+            EngineEvent::ViewClosed { tab } => {
+                self.loading.remove(&tab);
+                self.failed.remove(&tab);
+            }
         }
         Ok(())
     }
@@ -759,6 +796,49 @@ mod tests {
         assert!(!b.engine().views[&a].frozen);
         discard_now(&mut b);
         assert_eq!(b.tabs().tab(a).unwrap().state, TabState::Hidden);
+    }
+
+    #[test]
+    fn only_pages_that_load_are_visits() {
+        let (mut b, ws) = browser();
+        let a = b.open(ws, "https://a.example/", Millis::ZERO).unwrap();
+        b.activate(a, Millis::ZERO).unwrap();
+        let url = |u: &str| EngineEvent::UrlChanged {
+            tab: a,
+            url: u.into(),
+        };
+        let loading = |l: bool| EngineEvent::LoadingChanged { tab: a, loading: l };
+        let visit = |u: &str| PageChange::Visit { url: u.into() };
+        let mut pages = Vec::new();
+        for event in [
+            // A redirect chain: only where it lands counts.
+            loading(true),
+            url("https://hop.example/"),
+            url("https://land.example/"),
+            loading(false),
+            // A same-page address change (pushState) counts.
+            url("https://land.example/#2"),
+            // A failed load: the tab shows its address, which is no visit.
+            loading(true),
+            EngineEvent::LoadFailed {
+                tab: a,
+                url: "https://down.example/".into(),
+            },
+            loading(false),
+            // Then Chromium loads its error page, at no new address.
+            loading(true),
+            loading(false),
+        ] {
+            b.apply_event(event, Millis(1), &mut pages).unwrap();
+        }
+        assert_eq!(
+            pages,
+            vec![
+                visit("https://land.example/"),
+                visit("https://land.example/#2")
+            ]
+        );
+        assert_eq!(b.tabs().tab(a).unwrap().url, "https://down.example/");
     }
 
     #[test]

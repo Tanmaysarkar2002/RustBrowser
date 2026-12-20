@@ -1800,6 +1800,7 @@ impl Shell {
             can_back,
             can_forward,
             blocked: active.map_or(0, |id| self.browser.engine().blocked_count(id)),
+            secure: active.is_some_and(|id| self.browser.engine().is_secure(id)),
             devtools: active_tab.is_some_and(|t| t.signals.devtools_attached),
             zoom: self
                 .page_active()

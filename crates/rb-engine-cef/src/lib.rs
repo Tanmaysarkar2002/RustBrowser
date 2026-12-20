@@ -861,6 +861,18 @@ impl CefEngine {
         self.shared.blocked_count(tab)
     }
 
+    /// Whether the tab's page came over a connection Chromium calls secure:
+    /// HTTPS with a valid certificate. False for error pages, and for a page
+    /// shown despite a certificate error.
+    pub fn is_secure(&self, tab: TabId) -> bool {
+        self.browser(tab)
+            .ok()
+            .and_then(|b| b.host())
+            .and_then(|h| h.visible_navigation_entry())
+            .and_then(|e| e.sslstatus())
+            .is_some_and(|s| s.is_secure_connection() != 0)
+    }
+
     /// (can go back, can go forward) for a loaded tab, counting history
     /// saved when it was discarded.
     pub fn history_state(&self, tab: TabId) -> (bool, bool) {
@@ -1511,6 +1523,26 @@ wrap_load_handler! {
     }
 
     impl LoadHandler {
+        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: i32, _back: i32, _forward: i32) {
+            self.shared.push(EngineEvent::LoadingChanged { tab: self.tab, loading: is_loading != 0 });
+        }
+
+        // ABORTED is a load that was replaced (a new address, a download),
+        // not a failure.
+        fn on_load_error(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            error_code: Errorcode,
+            _error_text: Option<&CefString>,
+            failed_url: Option<&CefString>,
+        ) {
+            let is_main = frame.is_some_and(|f| f.is_main() != 0);
+            if let (true, false, Some(url)) = (is_main, error_code == Errorcode::ABORTED, failed_url) {
+                self.shared.push(EngineEvent::LoadFailed { tab: self.tab, url: url.to_string() });
+            }
+        }
+
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: i32) {
             let Some(frame) = frame else { return };
             if frame.is_main() == 0 || http_status_code >= 400 {

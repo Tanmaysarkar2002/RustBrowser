@@ -106,9 +106,16 @@ pub enum EngineEvent {
         tab: TabId,
         title: String,
     },
+    /// A page load started or finished (failed loads finish too).
     LoadingChanged {
         tab: TabId,
         loading: bool,
+    },
+    /// The page at `url` could not be loaded: the tab shows an error page
+    /// for it.
+    LoadFailed {
+        tab: TabId,
+        url: String,
     },
     AudibleChanged {
         tab: TabId,
