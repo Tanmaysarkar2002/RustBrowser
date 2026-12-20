@@ -49,6 +49,16 @@ const state = (o = {}) => ({
   await p.fill('#q', 'abc');
   await p.press('#q', 'Escape');
   check('escape clears', (await p.inputValue('#q')) === '');
+  // Keys typed just after Ctrl+T, before the shell's open(), are kept.
+  await p.fill('#q', 'b');
+  await p.evaluate(() => rb.open());
+  check('open keeps typed text', (await p.inputValue('#q')) === 'b');
+  await p.evaluate(() => rb.reset());
+  check('reset clears', (await p.inputValue('#q')) === '');
+  await p.evaluate(() => document.body.focus());
+  await p.locator('#q').evaluate((q) => q.blur());
+  await p.keyboard.type('xy');
+  check('typing on the page goes to the box', (await p.inputValue('#q')) === 'xy');
 
   await p.click('#top .open >> nth=0');
   check('tile opens here', last() === JSON.stringify({ cmd: 'new_tab_open', url: 'https://github.com/', new_tab: false }));

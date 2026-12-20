@@ -166,12 +166,21 @@
       state = s;
       draw();
     },
+    // Not cleared here: keys typed right after Ctrl+T may already be in
+    // the box. reset() clears it when the page goes away.
     open() {
-      $('q').value = '';
       $('page').scrollTop = 0;
       $('q').focus();
     },
+    reset() {
+      $('q').value = '';
+      $('q').focus();
+    },
   };
+  // Typing anywhere on the page goes to the search box.
+  document.addEventListener('keydown', (e) => {
+    if (e.target !== $('q') && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) $('q').focus();
+  });
 
   $('form').addEventListener('submit', (e) => {
     e.preventDefault();

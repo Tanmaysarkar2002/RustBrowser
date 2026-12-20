@@ -1395,13 +1395,20 @@ impl Shell {
             return;
         }
         if blank.is_none() {
-            p.page.hide();
+            // Cleared on the way out, so the next Ctrl+T finds it empty and
+            // keeps whatever is typed before it shows.
+            if p.page.hide() {
+                p.page.run("rb.reset()");
+            }
             p.tab = None;
             return;
         }
         // Opened, or moved to another blank tab: start afresh, with the keyboard.
         let opened = !p.page.open || p.tab != blank;
         if opened {
+            if p.page.open {
+                p.page.run("rb.reset()");
+            }
             p.page.show(&bounds);
             p.tab = blank;
         }
