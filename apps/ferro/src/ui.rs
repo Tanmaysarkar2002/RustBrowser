@@ -791,6 +791,7 @@ mod tests {
             can_back: false,
             can_forward: false,
             blocked: 2,
+            secure: true,
             shields: true,
             devtools: false,
             zoom: 100,
