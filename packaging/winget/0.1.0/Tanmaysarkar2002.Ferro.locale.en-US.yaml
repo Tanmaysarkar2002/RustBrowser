@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+
+PackageIdentifier: Tanmaysarkar2002.Ferro
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Ferro contributors
+PublisherUrl: https://github.com/Tanmaysarkar2002/RustBrowser
+PublisherSupportUrl: https://github.com/Tanmaysarkar2002/RustBrowser/issues
+PackageName: Ferro
+PackageUrl: https://github.com/Tanmaysarkar2002/RustBrowser
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/Tanmaysarkar2002/RustBrowser#license
+ShortDescription: A Chromium-based browser that puts idle tabs to sleep without losing your work.
+Description: |-
+  Ferro is a desktop browser written in Rust on top of Chromium. Tabs you are not using sleep to
+  free memory and wake up exactly where you left them. It blocks ads and trackers, keeps history
+  and bookmarks encrypted on disk, and has a vertical tab sidebar and a command bar.
+Moniker: ferro
+Tags:
+- ad-blocker
+- browser
+- chromium
+- privacy
+- rust
+- web-browser
+ReleaseNotesUrl: https://github.com/Tanmaysarkar2002/RustBrowser/releases/tag/v0.1.0
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

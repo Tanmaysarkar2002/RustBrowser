@@ -49,6 +49,17 @@ artifact called `winget-manifests`, and warns that it did not submit them.
 On your first pull request to winget-pkgs, a bot asks you to accept
 Microsoft's Contributor License Agreement: reply to it as the comment says.
 
+## Trying it before Microsoft accepts it
+
+`packaging/winget/<version>/` keeps each version's manifests. winget installs
+from them directly, once local manifests are allowed (PowerShell as
+administrator):
+
+```
+winget settings --enable LocalManifestFiles
+winget install --manifest packaging\winget\0.1.0
+```
+
 ## Submitting by hand
 
 To submit a release that is already published (for example 0.1.0, if the
