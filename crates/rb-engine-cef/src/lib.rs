@@ -1391,6 +1391,20 @@ wrap_window_delegate! {
             View::from(&self.view).request_focus();
         }
 
+        // The Rust bindings answer no to these by default (CEF's own
+        // default is yes): Windows then greys out maximize and minimize.
+        fn can_resize(&self, _window: Option<&mut Window>) -> i32 {
+            1
+        }
+
+        fn can_maximize(&self, _window: Option<&mut Window>) -> i32 {
+            1
+        }
+
+        fn can_minimize(&self, _window: Option<&mut Window>) -> i32 {
+            1
+        }
+
         // What CEF does for a window holding one browser: close it first.
         fn can_close(&self, _window: Option<&mut Window>) -> i32 {
             self.view
