@@ -1017,7 +1017,14 @@ impl Shell {
                 self.closed_tabs.remove(0);
             }
         }
+        let ws = t.workspace;
         self.browser.close(id, now)?;
+        // The shown workspace never sits empty: a new tab takes the last
+        // one's place, as the workspace switch does.
+        if ws == self.workspace && self.browser.tabs().workspace(ws)?.order.is_empty() {
+            let home = self.home.clone();
+            self.open_tab(ws, &home)?;
+        }
         Ok(())
     }
 
