@@ -188,6 +188,11 @@ struct Shell {
     close_warning: Cell<Option<usize>>,
     /// Masks that round the page card's corners, in `Corner::ALL` order.
     corners: Vec<OverlayController>,
+    /// The panel around the page card, and the card, for fullscreen.
+    body: Panel,
+    content: Panel,
+    /// The window is showing a fullscreen page (sidebar and toolbar hidden).
+    fullscreen: bool,
 }
 
 /// A UI page in a window overlay over the tab content, hidden until
@@ -1290,6 +1295,31 @@ impl Shell {
         self.sync_new_tab_page();
         self.sync_find_bar();
         self.sync_icons();
+        self.sync_fullscreen();
+    }
+
+    /// Fill the screen with a page that went fullscreen (a video), while it
+    /// is the tab shown; a page left behind by a tab switch leaves it.
+    fn sync_fullscreen(&mut self) {
+        let page = self.browser.engine().fullscreen_tab();
+        if let Some(tab) = page.filter(|t| Some(*t) != self.active()) {
+            self.browser.engine().exit_fullscreen(tab);
+        }
+        let want = page.is_some() && page == self.active();
+        if want == self.fullscreen {
+            return;
+        }
+        self.fullscreen = want;
+        let shown = i32::from(!want);
+        View::from(&self.ui).set_visible(shown);
+        View::from(&self.toolbar_slot).set_visible(shown);
+        for corner in &self.corners {
+            corner.set_visible(shown);
+        }
+        lay_out_body(&self.body, &self.content, if want { 0 } else { CARD_GAP });
+        self.window.set_fullscreen(i32::from(want));
+        self.window.layout();
+        info!(fullscreen = want, "page fullscreen");
     }
 
     /// A site's icon: the library's, or this private window's.
@@ -2534,6 +2564,27 @@ fn kick_quit() {
     post_delayed_task(ThreadId::UI, Some(&mut task), 0);
 }
 
+/// The page card inside the body panel, `gap` from its right and bottom
+/// edges (0 in fullscreen).
+fn lay_out_body(body: &Panel, content: &Panel, gap: i32) {
+    let layout = body.set_to_box_layout(Some(&BoxLayoutSettings {
+        horizontal: 1,
+        cross_axis_alignment: AxisAlignment::STRETCH,
+        inside_border_insets: Insets {
+            top: 0,
+            left: 0,
+            bottom: gap,
+            right: gap,
+        },
+        between_child_spacing: gap,
+        ..Default::default()
+    }));
+    if let Some(layout) = layout {
+        layout.set_flex_for_view(Some(&mut View::from(content)), 1);
+    }
+    body.layout();
+}
+
 /// Put four corner masks on the corners of `card` (window coordinates), or
 /// hide them when there is no card or it is too small.
 fn place_card_corners(overlays: &[OverlayController], card: Option<Rect>) {
@@ -2729,18 +2780,6 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         error!("could not create the body panel");
         return;
     };
-    let body_layout = body.set_to_box_layout(Some(&BoxLayoutSettings {
-        horizontal: 1,
-        cross_axis_alignment: AxisAlignment::STRETCH,
-        inside_border_insets: Insets {
-            top: 0,
-            left: 0,
-            bottom: CARD_GAP,
-            right: CARD_GAP,
-        },
-        between_child_spacing: CARD_GAP,
-        ..Default::default()
-    }));
     let mut body_view = View::from(&body);
     column.add_child_view(Some(&mut body_view));
 
@@ -2749,11 +2788,8 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         return;
     };
     content.set_to_fill_layout();
-    let mut content_view = View::from(&content);
-    body.add_child_view(Some(&mut content_view));
-    if let Some(layout) = body_layout {
-        layout.set_flex_for_view(Some(&mut content_view), 1);
-    }
+    body.add_child_view(Some(&mut View::from(&content)));
+    lay_out_body(&body, &content, CARD_GAP);
 
     if let Some(layout) = layout {
         layout.set_flex_for_view(Some(&mut ui_view), 0);
@@ -2805,7 +2841,7 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         .zip(config.page_state_key.clone())
         .map(|(dir, key)| (dir.join("downloads.bin"), key));
     let downloads = DownloadStore::load(history_file);
-    let Some(engine) = CefEngine::new(content, shared, config.style, private) else {
+    let Some(engine) = CefEngine::new(content.clone(), shared, config.style, private) else {
         // Never fall back to the main profile for a private window.
         error!("could not create an in-memory profile; not opening the private window");
         window.close();
@@ -2849,6 +2885,9 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         downloads,
         close_warning: Cell::new(None),
         corners,
+        body,
+        content,
+        fullscreen: false,
         session: config.session.clone().map(|path| SessionFile {
             path,
             last: RefCell::new(String::new()),

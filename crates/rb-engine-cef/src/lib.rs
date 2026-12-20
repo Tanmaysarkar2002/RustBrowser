@@ -169,6 +169,8 @@ pub struct Shared {
     /// Names of UI child views the UI asked for (`window.open`), in order,
     /// waiting for their `BrowserView`.
     ui_popups: Mutex<std::collections::VecDeque<String>>,
+    /// The tab whose page is fullscreen (a video, say), if any.
+    fullscreen: Mutex<Option<TabId>>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -199,6 +201,7 @@ impl Shared {
             blocked: Mutex::new(HashMap::new()),
             found: Mutex::new(HashMap::new()),
             icon_urls: Mutex::new(Vec::new()),
+            fullscreen: Mutex::new(None),
             icons: Mutex::new(Vec::new()),
             awaited: Mutex::new(HashMap::new()),
             restores: Mutex::new(HashMap::new()),
@@ -859,6 +862,22 @@ impl CefEngine {
     /// Requests blocked by shields on the tab's current page.
     pub fn blocked_count(&self, tab: TabId) -> u32 {
         self.shared.blocked_count(tab)
+    }
+
+    /// The tab whose page asked to go fullscreen, if any.
+    pub fn fullscreen_tab(&self) -> Option<TabId> {
+        *self
+            .shared
+            .fullscreen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Take the tab's page out of fullscreen (Esc, or the user left it).
+    pub fn exit_fullscreen(&self, tab: TabId) {
+        if let Ok(host) = self.host(tab) {
+            host.exit_fullscreen(1);
+        }
     }
 
     /// Whether the tab's page came over a connection Chromium calls secure:
@@ -1627,6 +1646,12 @@ wrap_life_span_handler! {
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            {
+                let mut fullscreen = self.shared.fullscreen.lock().unwrap_or_else(|e| e.into_inner());
+                if *fullscreen == Some(self.tab) {
+                    *fullscreen = None;
+                }
+            }
             let live = self.shared.live.fetch_sub(1, Ordering::AcqRel) - 1;
             debug!(tab = %self.tab, live, "tab browser closed");
             self.shared.push(EngineEvent::ViewClosed { tab: self.tab });
@@ -1773,6 +1798,19 @@ wrap_display_handler! {
             if let (true, Some(url)) = (is_main, url) {
                 self.shared.push(EngineEvent::UrlChanged { tab: self.tab, url: url.to_string() });
             }
+        }
+
+        // The shell fills the window with the page while it is fullscreen.
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
+            {
+                let mut current = self.shared.fullscreen.lock().unwrap_or_else(|e| e.into_inner());
+                if fullscreen != 0 {
+                    *current = Some(self.tab);
+                } else if *current == Some(self.tab) {
+                    *current = None;
+                }
+            }
+            (self.shared.on_reply)(self.shared.window);
         }
 
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
@@ -1993,7 +2031,7 @@ wrap_keyboard_handler! {
     impl KeyboardHandler {
         fn on_pre_key_event(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             event: Option<&KeyEvent>,
             _os_event: OsKeyEvent<'_>,
             _is_keyboard_shortcut: Option<&mut i32>,
@@ -2001,6 +2039,14 @@ wrap_keyboard_handler! {
             let Some(event) = event else { return 0 };
             if event.type_ != KeyEventType::RAWKEYDOWN {
                 return 0;
+            }
+            // Esc leaves fullscreen, as in other browsers; the page does not see it.
+            const ESCAPE: i32 = 0x1B;
+            if event.windows_key_code == ESCAPE {
+                if let Some(host) = browser.and_then(|b| b.host()).filter(|h| h.is_fullscreen() != 0) {
+                    host.exit_fullscreen(1);
+                    return 1;
+                }
             }
             match shortcut_for(event.modifiers, event.windows_key_code) {
                 Some(s) => {
