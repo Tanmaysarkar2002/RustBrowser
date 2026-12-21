@@ -2,6 +2,20 @@ Ferro is a desktop web browser written in Rust on top of Chromium (CEF). It puts
 
 This is an early release: please break it, and [tell us what went wrong](https://github.com/Tanmaysarkar2002/RustBrowser/issues/new/choose).
 
+## Fixed in 0.1.2
+
+From the Windows test of 0.1.1:
+- Built-in pages (New tab, Downloads, History, Settings) sit on the page card, with no dark band at the top and left.
+- Starting Ferro while it is already running brings its window forward, instead of opening a Chromium window.
+- Sign-in popups ("Sign in with…") and other pop-up windows open in a small Ferro window that can talk back to the page that opened it. The window's title names the site.
+- No padlock appears on a certificate error page.
+- Typing a site that has no HTTPS (info.cern.ch, say) falls back to http://, marked not secure.
+- "Sleep other tabs" now puts tabs fully to sleep, freeing their memory. Tabs playing audio stay awake, and tabs with unsaved typing are kept.
+- "Reopen closed tab" is always in the menu, greyed out until you close a tab.
+- Ferro remembers its window size and position, and whether it was maximized.
+- More sites get their icon, and icons come back by themselves after Clear data.
+- Closing the last tab opens a new tab page.
+
 ## Fixed in 0.1.1
 
 From the first Windows test of 0.1.0:
