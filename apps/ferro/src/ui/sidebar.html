@@ -129,7 +129,8 @@
     box-shadow: 0 8px 28px rgba(0,0,0,.16), 0 0 0 1px rgba(0,0,0,.06); }
   .menu[hidden] { display: none; }
   .menu button { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 10px; border-radius: 6px; text-align: left; }
-  .menu button:hover, .menu button:focus-visible { background: var(--accent-soft); outline: none; }
+  .menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--accent-soft); outline: none; }
+  .menu button:disabled { color: var(--ink-3); cursor: default; }
   .menu svg { flex: none; color: var(--ink-2); }
   .menu .hint { margin-left: auto; padding-left: 12px; font-size: 11px; color: var(--ink-3); white-space: nowrap; }
   .menu hr { border: 0; border-top: 1px solid rgba(0,0,0,.08); margin: 4px 2px; }
@@ -690,6 +691,7 @@
       const b = document.createElement('button');
       b.setAttribute('role', 'menuitem');
       if (item.danger) b.className = 'danger';
+      b.disabled = !!item.disabled;
       if (item.dot) {
         const d = document.createElement('span');
         d.className = 'dot-icon';
@@ -1006,10 +1008,9 @@
       { icon: 'new_tab', label: 'New tab', hint: 'Ctrl T', msg: { cmd: 'new_tab' } },
       { icon: 'private', label: 'Private window', hint: 'Ctrl Shift N', msg: { cmd: 'new_private_window' } },
     ];
-    if (s.can_reopen) {
-      items.push({ icon: 'reopen', label: 'Reopen closed tab', hint: 'Ctrl Shift T', msg: { cmd: 'reopen_tab' } });
-    }
+    // Always listed, so it can be found; greyed out until a tab is closed.
     items.push(
+      { icon: 'reopen', label: 'Reopen closed tab', hint: 'Ctrl Shift T', msg: { cmd: 'reopen_tab' }, disabled: !s.can_reopen },
       null,
       { icon: 'history', label: 'History', hint: 'Ctrl H', msg: { cmd: 'library', view: 'history' } },
       { icon: 'bookmarks', label: 'Bookmarks', hint: 'Ctrl Shift O', msg: { cmd: 'library', view: 'bookmarks' } },

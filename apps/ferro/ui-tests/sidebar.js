@@ -171,6 +171,14 @@ const state = (o = {}) => ({
   await p.click('#main-menu');
   const plain = await p.locator('#menu button').allTextContents();
   check('no bookmark or devtools without a web page', !plain.some((t) => t.startsWith('Bookmark this') || t.startsWith('Developer')));
+  const reopenOff = p.locator('#menu button', { hasText: 'Reopen closed tab' });
+  check('reopen listed but greyed out with nothing closed', (await reopenOff.count()) === 1 && await reopenOff.isDisabled());
+  await p.keyboard.press('Escape');
+  await p.evaluate((s) => rb.render(s), state({ can_reopen: true }));
+  await p.click('#main-menu');
+  await p.locator('#menu button', { hasText: 'Reopen closed tab' }).click();
+  check('reopen msg', last() === JSON.stringify({ cmd: 'reopen_tab' }));
+  await p.click('#main-menu');
   await p.keyboard.press('Escape');
   check('Esc closes the menu', !(await p.locator('#menu').isVisible()));
   await p.click('#main-menu', { button: 'right' });
