@@ -142,6 +142,19 @@ pub struct Settings {
     pub sleep_after: SleepAfter,
     /// Block ads and trackers (on unless turned off).
     pub ad_blocking: bool,
+    /// Where the last browser window was, for the next one.
+    pub window: Option<WindowPlacement>,
+}
+
+/// A window's place on screen, in screen coordinates (DIPs), and whether
+/// it was maximized; `x`.. are its size before it was maximized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub maximized: bool,
 }
 
 impl Default for Settings {
@@ -151,6 +164,7 @@ impl Default for Settings {
             search_engine: SearchEngine::default(),
             sleep_after: SleepAfter::default(),
             ad_blocking: true,
+            window: None,
         }
     }
 }

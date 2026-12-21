@@ -641,6 +641,13 @@ impl Shell {
 
     /// Save the session if it changed: at most every `SESSION_SAVE_INTERVAL`,
     /// or right away with `now`. Takes `&self` so `can_close` can call it.
+    /// Keep where this window is for the next one (not a private window's).
+    fn remember_placement(&self) {
+        if !self.private {
+            remember_placement(&self.window);
+        }
+    }
+
     fn save_session(&self, now: bool) {
         crate::library::with(|l| l.save_history(now));
         let Some(file) = &self.session else { return };
@@ -2625,6 +2632,51 @@ fn kick_quit() {
     post_delayed_task(ThreadId::UI, Some(&mut task), 0);
 }
 
+fn placement_rect(p: settings::WindowPlacement) -> Rect {
+    Rect {
+        x: p.x,
+        y: p.y,
+        width: p.width,
+        height: p.height,
+    }
+}
+
+/// At least a corner of `r` shows on the screen nearest to it.
+fn on_a_screen(r: &Rect) -> bool {
+    let Some(display) = display_get_matching_bounds(Some(r), 0) else {
+        return false;
+    };
+    let area = display.work_area();
+    let overlap = |a0: i32, a1: i32, b0: i32, b1: i32| a0.max(b0) + 100 <= a1.min(b1);
+    r.width >= 400
+        && r.height >= 300
+        && overlap(r.x, r.x + r.width, area.x, area.x + area.width)
+        && overlap(r.y, r.y + r.height, area.y, area.y + area.height)
+}
+
+/// Remember where `window` is, for the next window: its size unless
+/// maximized (then the size it had before is kept), and whether it is.
+fn remember_placement(window: &Window) {
+    if window.is_minimized() != 0 || window.is_fullscreen() != 0 {
+        return;
+    }
+    let maximized = window.is_maximized() != 0;
+    let b = window.bounds();
+    settings::update(|s| {
+        let p = match (maximized, s.window) {
+            (true, Some(old)) => settings::WindowPlacement { maximized, ..old },
+            _ => settings::WindowPlacement {
+                x: b.x,
+                y: b.y,
+                width: b.width,
+                height: b.height,
+                maximized,
+            },
+        };
+        s.window = Some(p);
+    });
+}
+
 /// The page card inside the body panel, `gap` from its right and bottom
 /// edges (0 in fullscreen).
 fn lay_out_body(body: &Panel, content: &Panel, gap: i32) {
@@ -3119,6 +3171,19 @@ wrap_window_delegate! {
             }
         }
 
+        // Where the last window was, if that is still on a screen; empty
+        // (CEF centres the preferred size) otherwise.
+        fn initial_bounds(&self, _window: Option<&mut Window>) -> Rect {
+            settings::get().window.map(placement_rect).filter(|r| on_a_screen(r)).unwrap_or_default()
+        }
+
+        fn initial_show_state(&self, _window: Option<&mut Window>) -> ShowState {
+            match settings::get().window {
+                Some(p) if p.maximized => ShowState::MAXIMIZED,
+                _ => ShowState::NORMAL,
+            }
+        }
+
         // The Rust bindings answer no to these by default (CEF's own
         // default is yes): Windows then greys out maximize and minimize.
         fn can_resize(&self, _window: Option<&mut Window>) -> i32 {
@@ -3161,6 +3226,7 @@ wrap_window_delegate! {
                         return 0;
                     }
                     app.save_session(true);
+                    app.remember_placement();
                 }
                 app.closing.set(true);
                 // Repeated by the tick task until every browser is ready.
@@ -3330,6 +3396,7 @@ wrap_task! {
                         if (app.close_requested || app.quit_asked.get()) && !app.closing.get() {
                             if app.quit_snapshots_done() {
                                 app.save_session(true);
+                                app.remember_placement();
                                 app.closing.set(true);
                             } else {
                                 quitting = true;
