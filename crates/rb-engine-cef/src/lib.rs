@@ -851,6 +851,8 @@ impl CefEngine {
             }
             all &= host.try_close_browser() != 0;
         }
+        // Popups opened from this window close with it.
+        all &= close_popups(self.shared.window);
         all
     }
 
@@ -1372,21 +1374,24 @@ wrap_browser_view_delegate! {
             _client: Option<&mut Client>,
             is_devtools: i32,
         ) -> Option<BrowserViewDelegate> {
-            (is_devtools != 0).then(DevToolsViewDelegate::new)
+            Some(if is_devtools != 0 {
+                DevToolsViewDelegate::new()
+            } else {
+                PopupViewDelegate::new(self.runtime_style)
+            })
         }
 
-        // DevTools gets a window of its own (see `CefEngine::toggle_devtools`),
-        // made here so it carries Ferro's icon. Other popups keep CEF's
-        // default (their own window) for now.
+        // DevTools (see `CefEngine::toggle_devtools`) and popup windows (see
+        // `TabLifeSpan::on_before_popup`) get windows made here, so they
+        // carry Ferro's icon.
         fn on_popup_browser_view_created(
             &self,
             _browser_view: Option<&mut BrowserView>,
             popup_browser_view: Option<&mut BrowserView>,
             is_devtools: i32,
         ) -> i32 {
-            let (true, Some(popup)) = (is_devtools != 0, popup_browser_view) else { return 0 };
-            let mut delegate = DevToolsWindow::new(popup.clone());
-            window_create_top_level(Some(&mut delegate));
+            let Some(popup) = popup_browser_view else { return 0 };
+            open_engine_window(popup, is_devtools != 0);
             1
         }
     }
@@ -1396,14 +1401,25 @@ wrap_browser_view_delegate! {
 /// app's icon.
 static WINDOW_DECORATOR: std::sync::OnceLock<fn(&Window)> = std::sync::OnceLock::new();
 
+/// A window of its own for a DevTools or popup browser view.
+fn open_engine_window(view: &BrowserView, devtools: bool) {
+    let mut delegate = EngineWindow::new(view.clone(), devtools);
+    window_create_top_level(Some(&mut delegate));
+}
+
 wrap_window_delegate! {
-    struct DevToolsWindow {
+    struct EngineWindow {
         view: BrowserView,
+        devtools: bool,
     }
 
     impl ViewDelegate {
         fn preferred_size(&self, _view: Option<&mut View>) -> Size {
-            Size { width: 1100, height: 760 }
+            if self.devtools {
+                Size { width: 1100, height: 760 }
+            } else {
+                Size { width: 600, height: 700 }
+            }
         }
     }
 
@@ -1415,7 +1431,9 @@ wrap_window_delegate! {
             if let Some(decorate) = WINDOW_DECORATOR.get() {
                 decorate(window);
             }
-            window.set_title(Some(&CefString::from("DevTools")));
+            // A popup's title follows its page (PopupDisplay).
+            let title = if self.devtools { "DevTools" } else { "Ferro" };
+            window.set_title(Some(&CefString::from(title)));
             window.set_to_fill_layout();
             window.add_child_view(Some(&mut View::from(&self.view)));
             window.show();
@@ -1454,6 +1472,202 @@ wrap_browser_view_delegate! {
     impl BrowserViewDelegate {
         fn browser_runtime_style(&self) -> RuntimeStyle {
             RuntimeStyle::CHROME
+        }
+    }
+}
+
+wrap_browser_view_delegate! {
+    struct PopupViewDelegate {
+        runtime_style: RuntimeStyle,
+    }
+
+    impl ViewDelegate {}
+
+    impl BrowserViewDelegate {
+        fn browser_runtime_style(&self) -> RuntimeStyle {
+            self.runtime_style
+        }
+
+        fn delegate_for_popup_browser_view(
+            &self,
+            _browser_view: Option<&mut BrowserView>,
+            _settings: Option<&BrowserSettings>,
+            _client: Option<&mut Client>,
+            _is_devtools: i32,
+        ) -> Option<BrowserViewDelegate> {
+            Some(PopupViewDelegate::new(self.runtime_style))
+        }
+
+        // A popup opening a popup: another window.
+        fn on_popup_browser_view_created(
+            &self,
+            _browser_view: Option<&mut BrowserView>,
+            popup_browser_view: Option<&mut BrowserView>,
+            _is_devtools: i32,
+        ) -> i32 {
+            let Some(popup) = popup_browser_view else { return 0 };
+            open_engine_window(popup, false);
+            1
+        }
+    }
+}
+
+/// A popup window opened from the tab's page: `window.open` with a size
+/// (sign-in), or of a blank page. Anything else opens as a tab.
+fn is_popup_window(disposition: WindowOpenDisposition, url: &str) -> bool {
+    disposition == WindowOpenDisposition::NEW_POPUP || url.is_empty() || url == "about:blank"
+}
+
+/// A popup window's title: the page's title and the site it is on.
+fn popup_title(title: &str, url: &str) -> String {
+    let host = url.split_once("://").map_or("", |(_, rest)| {
+        rest.split(['/', '?', '#']).next().unwrap_or("")
+    });
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    match (title.trim(), host) {
+        (t, "") => t.to_owned(),
+        ("", h) => h.to_owned(),
+        (t, h) if t == h => h.to_owned(),
+        (t, h) => format!("{t} \u{2014} {h}"),
+    }
+}
+
+thread_local! {
+    /// Open popup browsers (UI thread only), with the window of the tab
+    /// that opened them: they close with that window.
+    static POPUPS: std::cell::RefCell<Vec<(WindowKey, Browser)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Close the popups opened from `window`. True once none is left.
+fn close_popups(window: WindowKey) -> bool {
+    POPUPS.with(|p| {
+        let popups = p.borrow();
+        let mine: Vec<_> = popups.iter().filter(|(w, _)| *w == window).collect();
+        for (_, browser) in &mine {
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+        }
+        mine.is_empty()
+    })
+}
+
+// A popup window's browser: blocks ads like its opener (counted on the
+// opener's tab), titles its window, and closes with the opener's window.
+// No history, downloads UI or permission prompts of Ferro's own: CEF's
+// defaults apply.
+wrap_client! {
+    struct PopupClient {
+        opener: TabId,
+        shared: Arc<Shared>,
+    }
+
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(PopupLifeSpan::new(self.opener, self.shared.clone()))
+        }
+
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(PopupRequests::new(self.opener, self.shared.clone()))
+        }
+
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(PopupDisplay::new())
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct PopupLifeSpan {
+        opener: TabId,
+        shared: Arc<Shared>,
+    }
+
+    impl LifeSpanHandler {
+        // Popups of a popup follow the same rules as a tab's.
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: i32,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            user_gesture: i32,
+            _popup_features: Option<&PopupFeatures>,
+            _window_info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut i32>,
+        ) -> i32 {
+            let url = target_url.map(|u| u.to_string()).unwrap_or_default();
+            if user_gesture == 0 {
+                return 1;
+            }
+            if is_popup_window(target_disposition, &url) {
+                if let Some(client) = client {
+                    *client = Some(PopupClient::new(self.opener, self.shared.clone()));
+                    return 0;
+                }
+            } else if is_web_url(&url) {
+                let background = target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB;
+                self.shared.push(EngineEvent::OpenRequested { opener: self.opener, url, background });
+            }
+            1
+        }
+
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser {
+                POPUPS.with(|p| p.borrow_mut().push((self.shared.window, browser.clone())));
+            }
+        }
+
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            let Some(id) = browser.map(|b| b.identifier()) else { return };
+            POPUPS.with(|p| p.borrow_mut().retain(|(_, b)| b.identifier() != id));
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct PopupRequests {
+        opener: TabId,
+        shared: Arc<Shared>,
+    }
+
+    impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: i32,
+            _is_download: i32,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut i32>,
+        ) -> Option<ResourceRequestHandler> {
+            let privacy = self.shared.privacy.clone()?;
+            Some(Shields::new(self.opener, self.shared.clone(), privacy))
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct PopupDisplay {}
+
+    impl DisplayHandler {
+        // With no address bar, the title names the site: a sign-in popup
+        // shows whose page it is.
+        fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
+            let Some(browser) = browser else { return };
+            let url = browser.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+            let title = title.map(|t| t.to_string()).unwrap_or_default();
+            let window = browser_view_get_for_browser(Some(browser)).and_then(|bv| View::from(&bv).window());
+            if let Some(window) = window {
+                window.set_title(Some(&CefString::from(popup_title(&title, &url).as_str())));
+            }
         }
     }
 }
@@ -1596,13 +1810,14 @@ wrap_life_span_handler! {
     }
 
     impl LifeSpanHandler {
-        // A page asking for a new window (target=_blank, window.open) gets a
-        // Ferro tab instead. Left to itself, Chromium would open a bare
-        // window with no address bar, sharing this tab's client, so its
-        // events would land on this tab. The new tab has no window.opener:
-        // sign-in popups that talk back to their opener need it, and are a
-        // known gap. Without a click (user_gesture), nothing opens, as
-        // Chrome's popup blocker does.
+        // A page asking for a new window gets one of two things. A link
+        // or window.open of an address (target=_blank) becomes a Ferro tab.
+        // A popup proper (window.open with a size, as sign-in popups do,
+        // or of a blank page the opener then writes) opens in a small
+        // window of its own: the page keeps window.opener, which sign-in
+        // needs. It gets a client of its own, as the default would share
+        // this tab's and land its events on this tab. Without a click
+        // (user_gesture), nothing opens, as Chrome's popup blocker does.
         fn on_before_popup(
             &self,
             _browser: Option<&mut Browser>,
@@ -1614,7 +1829,7 @@ wrap_life_span_handler! {
             user_gesture: i32,
             _popup_features: Option<&PopupFeatures>,
             _window_info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
+            client: Option<&mut Option<Client>>,
             _settings: Option<&mut BrowserSettings>,
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut i32>,
@@ -1622,6 +1837,12 @@ wrap_life_span_handler! {
             let url = target_url.map(|u| u.to_string()).unwrap_or_default();
             if user_gesture == 0 {
                 debug!(tab = %self.tab, "popup without a click blocked");
+            } else if is_popup_window(target_disposition, &url) {
+                if let Some(client) = client {
+                    *client = Some(PopupClient::new(self.tab, self.shared.clone()));
+                    debug!(tab = %self.tab, "popup window allowed");
+                    return 0;
+                }
             } else if !is_web_url(&url) {
                 debug!(tab = %self.tab, "popup to a non-web address refused");
             } else {
@@ -2158,6 +2379,19 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_titles_name_the_site() {
+        assert_eq!(
+            popup_title("Sign in", "https://accounts.example/o/auth?x=1"),
+            "Sign in \u{2014} accounts.example"
+        );
+        assert_eq!(
+            popup_title("", "https://user@evil.example/"),
+            "evil.example"
+        );
+        assert_eq!(popup_title("about:blank", "about:blank"), "about:blank");
+    }
 
     #[test]
     fn command_bar_shortcut() {
