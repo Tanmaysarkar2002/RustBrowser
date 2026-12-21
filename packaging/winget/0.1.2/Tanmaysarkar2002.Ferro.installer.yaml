@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: Tanmaysarkar2002.Ferro
+PackageVersion: 0.1.2
+InstallerType: inno
+Scope: machine
+ElevationRequirement: elevatesSelf
+InstallModes:
+- interactive
+- silent
+- silentWithProgress
+UpgradeBehavior: install
+MinimumOSVersion: 10.0.0.0
+ProductCode: '{24785994-A85F-43B4-90E3-6E47CD8D42D8}_is1'
+AppsAndFeaturesEntries:
+- DisplayName: Ferro
+  Publisher: Ferro contributors
+  DisplayVersion: 0.1.2
+  ProductCode: '{24785994-A85F-43B4-90E3-6E47CD8D42D8}_is1'
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/Tanmaysarkar2002/RustBrowser/releases/download/v0.1.2/ferro-0.1.2-windows-x64-setup.exe
+  InstallerSha256: 00B7614808DAA3EE581DD93D20FC013A7FDBE049FAA8CC0390020CD360D646DC
+ManifestType: installer
+ManifestVersion: 1.10.0
