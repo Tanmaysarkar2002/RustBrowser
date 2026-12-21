@@ -104,13 +104,14 @@ pub enum Zoom {
     Reset,
 }
 
-/// The icon a tab's page declared.
+/// The icons a tab's page declared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IconUrl {
     pub tab: TabId,
-    /// The page that declared it.
+    /// The page that declared them.
     pub page_url: String,
-    pub icon_url: String,
+    /// Where to look, best first (see [`icon_candidates`]).
+    pub icon_urls: Vec<String>,
 }
 
 /// A fetched icon: a PNG for the page it was fetched for.
@@ -653,16 +654,15 @@ impl CefEngine {
     }
 
     /// Fetch an icon the tab's page declared, as its page would (same
-    /// network context and shields). It arrives in [`Self::take_icons`].
+    /// network context and shields), trying each place in turn until one
+    /// gives an image. It arrives in [`Self::take_icons`].
     pub fn fetch_icon(&self, icon: &IconUrl) -> Result<(), EngineError> {
         let host = self.host(icon.tab)?;
-        let mut callback = IconDownload::new(icon.page_url.clone(), self.shared.clone());
-        host.download_image(
-            Some(&CefString::from(icon.icon_url.as_str())),
-            1,
-            ICON_PIXELS,
-            0,
-            Some(&mut callback),
+        download_icon(
+            host,
+            icon.page_url.clone(),
+            icon.icon_urls.clone(),
+            self.shared.clone(),
         );
         Ok(())
     }
@@ -2047,21 +2047,21 @@ wrap_display_handler! {
                 .unwrap_or_default();
             // A borrowed view of CEF's list: it is read, not freed. (`clone`
             // would give an empty copy.)
-            let first = icon_urls.and_then(|l| {
-                let raw: *mut sys::_cef_string_list_t = l.into();
-                CefStringList::from(raw).into_iter().next()
-            });
-            let Some(icon_url) = first.filter(|u| is_icon_url(u)) else {
-                return;
-            };
+            let declared: Vec<String> = icon_urls
+                .map(|l| {
+                    let raw: *mut sys::_cef_string_list_t = l.into();
+                    CefStringList::from(raw).into_iter().collect()
+                })
+                .unwrap_or_default();
             if !rb_core::url::is_web(&page_url) {
                 return;
             }
+            let icon_urls = icon_candidates(&page_url, declared);
             self.shared
                 .icon_urls
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push(IconUrl { tab: self.tab, page_url, icon_url });
+                .push(IconUrl { tab: self.tab, page_url, icon_urls });
             (self.shared.on_reply)(self.shared.window);
         }
     }
@@ -2180,19 +2180,65 @@ fn is_icon_url(url: &str) -> bool {
     rb_core::url::is_web(url) || url.starts_with("data:image/")
 }
 
+/// Where to look for a page's icon, best first: the icons it declares
+/// (SVG last: Chromium may not draw one at icon size), then the site's
+/// `/favicon.ico`, which most sites serve without declaring it.
+fn icon_candidates(page_url: &str, declared: Vec<String>) -> Vec<String> {
+    let (mut raster, svg): (Vec<String>, Vec<String>) = declared
+        .into_iter()
+        .filter(|u| is_icon_url(u))
+        .partition(|u| {
+            !u.split(['?', '#'])
+                .next()
+                .unwrap_or(u)
+                .to_ascii_lowercase()
+                .ends_with(".svg")
+        });
+    raster.extend(svg);
+    if let Some((scheme, rest)) = page_url.split_once("://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let ico = format!("{scheme}://{host}/favicon.ico");
+        if !host.is_empty() && !raster.contains(&ico) {
+            raster.push(ico);
+        }
+    }
+    raster.truncate(4);
+    raster
+}
+
+/// Fetch the first of `urls` that gives an image, for `page_url`; the
+/// callback keeps the rest to try if this one fails.
+fn download_icon(host: BrowserHost, page_url: String, mut urls: Vec<String>, shared: Arc<Shared>) {
+    if urls.is_empty() {
+        return debug!("no site icon");
+    }
+    let url = urls.remove(0);
+    let mut callback = IconDownload::new(page_url, urls, host.clone(), shared);
+    host.download_image(
+        Some(&CefString::from(url.as_str())),
+        1,
+        ICON_PIXELS,
+        0,
+        Some(&mut callback),
+    );
+}
+
 wrap_download_image_callback! {
     struct IconDownload {
         page_url: String,
+        rest: Vec<String>,
+        host: BrowserHost,
         shared: Arc<Shared>,
     }
 
     impl DownloadImageCallback {
         // On the UI thread.
-        fn on_download_image_finished(&self, _image_url: Option<&CefString>, status: i32, image: Option<&mut Image>) {
+        fn on_download_image_finished(&self, _image_url: Option<&CefString>, _status: i32, image: Option<&mut Image>) {
             // CEF returns nothing without somewhere to put the size.
             let (mut width, mut height) = (0, 0);
             let Some(png) = image.and_then(|i| i.as_png(1.0, 1, Some(&mut width), Some(&mut height))) else {
-                return debug!(status, "no site icon");
+                let (host, shared) = (self.host.clone(), self.shared.clone());
+                return download_icon(host, self.page_url.clone(), self.rest.clone(), shared);
             };
             let mut bytes = vec![0; png.size()];
             let read = png.data(Some(&mut bytes), 0);
@@ -2379,6 +2425,30 @@ pub fn shortcut_for(modifiers: u32, key_code: i32) -> Option<Shortcut> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_are_tried_raster_first_then_favicon_ico() {
+        let got = icon_candidates(
+            "https://www.rust-lang.org/learn",
+            vec![
+                "https://www.rust-lang.org/static/images/favicon.svg?v=2".into(),
+                "javascript:alert(1)".into(),
+                "https://www.rust-lang.org/static/images/favicon-32x32.png".into(),
+            ],
+        );
+        assert_eq!(
+            got,
+            [
+                "https://www.rust-lang.org/static/images/favicon-32x32.png",
+                "https://www.rust-lang.org/static/images/favicon.svg?v=2",
+                "https://www.rust-lang.org/favicon.ico",
+            ]
+        );
+        assert_eq!(
+            icon_candidates("https://a.example/", vec![]),
+            ["https://a.example/favicon.ico"]
+        );
+    }
 
     #[test]
     fn popup_titles_name_the_site() {

@@ -323,6 +323,9 @@ struct SiteIcons {
     wanted: HashSet<String>,
     /// The library's icon revisions the pages have been sent.
     seen: (u64, u64),
+    /// The icons each tab's page declared last, to fetch again if the
+    /// library's icons are cleared.
+    declared: HashMap<TabId, rb_engine_cef::IconUrl>,
 }
 
 /// Most sites one icon request may name.
@@ -1404,7 +1407,22 @@ impl Shell {
                 crate::library::with(|l| l.set_icon(&site, &icon.png));
             }
         }
-        for declared in engine.take_icon_urls() {
+        let mut declared_now = engine.take_icon_urls();
+        let revision = crate::library::with(|l| l.icons_revision());
+        if revision.1 != self.site_icons.seen.1 {
+            // Icons were removed (Clear data): fetch open pages' again.
+            self.site_icons.tried.clear();
+            let open = self.site_icons.declared.values().cloned();
+            declared_now.splice(0..0, open);
+        }
+        for declared in declared_now {
+            if self.browser.tabs().tab(declared.tab).is_err() {
+                self.site_icons.declared.remove(&declared.tab);
+                continue;
+            }
+            self.site_icons
+                .declared
+                .insert(declared.tab, declared.clone());
             let site = site_key(&declared.page_url);
             let needed = if self.private {
                 self.icon(&site).is_none()
@@ -1418,11 +1436,9 @@ impl Shell {
                 }
             }
         }
-        let revision = crate::library::with(|l| l.icons_revision());
         let icons = &mut self.site_icons;
         if revision.1 != icons.seen.1 {
             // Icons were removed: pages forget theirs and ask again.
-            icons.tried.clear();
             icons.wanted.clear();
             self.run_in_site_pages("rb.icons(null)");
         } else if revision != self.site_icons.seen || added {
