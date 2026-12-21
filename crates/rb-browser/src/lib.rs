@@ -330,6 +330,16 @@ impl<E: Engine> Browser<E> {
         applied
     }
 
+    /// The address that failed to load, while the tab shows its error page.
+    pub fn failed_url(&self, tab: TabId) -> Option<&str> {
+        self.failed.get(&tab).map(String::as_str)
+    }
+
+    /// The tab's page is loading.
+    pub fn is_loading(&self, tab: TabId) -> bool {
+        self.loading.contains(&tab)
+    }
+
     /// The lifecycle policy in force.
     pub fn policy(&self) -> &Policy {
         &self.policy
@@ -340,25 +350,36 @@ impl<E: Engine> Browser<E> {
         self.policy = policy;
     }
 
-    /// Freeze every hidden tab now, regardless of timers (the "sleep other
-    /// tabs" command). Never discards, and still honours every exemption.
+    /// Put every hidden tab to sleep now, regardless of timers (the "sleep
+    /// other tabs" command): freeze them, then discard them to free their
+    /// memory. Every exemption still holds: a tab playing audio stays
+    /// awake, one with unsaved work is only frozen. Returns how many tabs
+    /// were discarded.
     pub fn sleep_hidden_tabs(&mut self, now: Millis) -> usize {
         let saved = self.policy.clone();
         self.policy = Policy {
             freeze_after: Millis::ZERO,
-            discard_after: Millis(u64::MAX / 4),
+            discard_after: Millis::ZERO,
             keep_warm: 0,
             max_actions_per_tick: usize::MAX,
             ..saved.clone()
         };
-        let n = self
-            .tick(&SystemInfo {
-                now,
-                ..Default::default()
-            })
-            .len();
+        let system = SystemInfo {
+            now,
+            ..Default::default()
+        };
+        // The first tick freezes hidden tabs; the second discards the
+        // frozen ones (only frozen tabs are discarded for being idle).
+        let mut discarded = 0;
+        for _ in 0..2 {
+            discarded += self
+                .tick(&system)
+                .iter()
+                .filter(|a| matches!(a, Action::Discard { .. }))
+                .count();
+        }
         self.policy = saved;
-        n
+        discarded
     }
 
     /// Apply events reported by the engine. Returns the page changes among
@@ -709,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn sleep_hidden_tabs_freezes_but_respects_audio() {
+    fn sleep_hidden_tabs_discards_but_respects_audio() {
         let (mut b, ws) = browser();
         let ids: Vec<_> = (0..4)
             .map(|i| {
@@ -721,11 +742,13 @@ mod tests {
             b.activate(*id, Millis::ZERO).unwrap();
         }
         b.tabs_mut().tab_mut(ids[0]).unwrap().signals.audible = true;
-        assert_eq!(b.sleep_hidden_tabs(Millis(1)), 2);
+        b.tabs_mut().tab_mut(ids[2]).unwrap().signals.unsaved_form = true;
+        assert_eq!(b.sleep_hidden_tabs(Millis(1)), 1);
         assert_eq!(b.tabs().tab(ids[0]).unwrap().state, TabState::Hidden);
-        assert_eq!(b.tabs().tab(ids[1]).unwrap().state, TabState::Frozen);
+        assert_eq!(b.tabs().tab(ids[1]).unwrap().state, TabState::Discarded);
+        assert_eq!(b.tabs().tab(ids[2]).unwrap().state, TabState::Frozen);
         assert_eq!(b.tabs().tab(ids[3]).unwrap().state, TabState::Active);
-        assert_eq!(b.stats().discards, 0);
+        assert_eq!(b.stats().discards, 1);
     }
 
     fn hidden_frozen_tab(b: &mut Browser<MockEngine>, ws: WorkspaceId) -> (TabId, TabId) {

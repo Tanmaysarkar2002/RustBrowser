@@ -612,6 +612,11 @@ pub fn address(input: &str) -> Option<String> {
     Some(format!("{scheme}{text}"))
 }
 
+/// `url` is `input` without a scheme, sent to https by [`address`].
+pub fn upgraded(input: &str, url: &str) -> bool {
+    url.strip_prefix("https://") == Some(input.trim())
+}
+
 /// The search results URL for `text`, with the search engine chosen in
 /// Settings (DuckDuckGo by default).
 pub fn search_url(text: &str) -> String {
@@ -758,6 +763,9 @@ mod tests {
 
     #[test]
     fn address_input() {
+        assert!(upgraded(" info.cern.ch ", "https://info.cern.ch"));
+        assert!(!upgraded("https://a.b", "https://a.b"));
+        assert!(!upgraded("cats", "https://duckduckgo.com/?q=cats"));
         assert_eq!(to_url("  "), None);
         assert_eq!(to_url("https://a.b/c").as_deref(), Some("https://a.b/c"));
         assert_eq!(

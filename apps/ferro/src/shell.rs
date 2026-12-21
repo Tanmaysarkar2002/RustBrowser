@@ -9,7 +9,7 @@ use crate::settings;
 use crate::ui::{self, UiCommand, UiGroup, UiMemory, UiState, UiTab, UiWorkspace};
 use cef::*;
 use rb_browser::Browser;
-use rb_core::{GroupId, Millis, Pressure, WorkspaceId};
+use rb_core::{GroupId, Millis, Pressure, TabId, WorkspaceId};
 use rb_engine::{Command, Engine};
 use rb_engine_cef::{
     CefEngine, ContentStyle, Shared, Shortcut, UI_MESSAGE_PREFIX, WindowKey, Zoom,
@@ -193,6 +193,9 @@ struct Shell {
     content: Panel,
     /// The window is showing a fullscreen page (sidebar and toolbar hidden).
     fullscreen: bool,
+    /// Typed hosts sent to https by Ferro, by tab: the https address, and
+    /// whether its load has started. If it fails, Ferro tries http.
+    upgraded: HashMap<TabId, (String, bool)>,
 }
 
 /// A UI page in a window overlay over the tab content, hidden until
@@ -441,6 +444,14 @@ pub fn run(sandbox_info: *mut std::ffi::c_void) -> i32 {
         sandbox_info.cast(),
     ) != 1
     {
+        // Ferro is already running: the start went to that process, which
+        // brings its window forward (on_already_running_app_relaunch).
+        if cef::get_exit_code()
+            == cef::sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED as i32
+        {
+            info!("handed over to the running Ferro");
+            return 0;
+        }
         error!("CEF failed to initialize");
         return 1;
     }
@@ -1078,21 +1089,15 @@ impl Shell {
         self.screen_to_window(self.browser.engine().content_rect_in_screen())
     }
 
-    /// A screen rectangle in the window's coordinates (those of overlays).
-    /// Not minus the window's screen bounds: on Windows those include the
-    /// title bar and frame, which put overlays that far down and right.
+    /// A screen rectangle in the window's coordinates (those of overlays),
+    /// which start at its client area: on Windows the window's own screen
+    /// bounds (and conversions from screen points) include the title bar
+    /// and frame, which put overlays that far down and right.
     fn screen_to_window(&self, r: Rect) -> Rect {
-        let mut origin = Point { x: r.x, y: r.y };
-        if View::from(&self.window).convert_point_from_screen(Some(&mut origin)) == 0 {
-            let window = View::from(&self.window).bounds_in_screen();
-            origin = Point {
-                x: r.x - window.x,
-                y: r.y - window.y,
-            };
-        }
+        let client = self.window.client_area_bounds_in_screen();
         Rect {
-            x: origin.x,
-            y: origin.y,
+            x: r.x - client.x,
+            y: r.y - client.y,
             ..r
         }
     }
@@ -1313,6 +1318,36 @@ impl Shell {
         self.sync_find_bar();
         self.sync_icons();
         self.sync_fullscreen();
+        self.http_fallback();
+    }
+
+    /// A typed host Ferro sent to https that fails there (no https server,
+    /// or a certificate error) is tried over http, as Chrome does; the
+    /// toolbar then shows it is not secure. Once the https page loads, the
+    /// host stays on https: a later failure is not downgraded.
+    fn http_fallback(&mut self) {
+        let mut retry = Vec::new();
+        self.upgraded.retain(|&tab, (url, started)| {
+            if self.browser.failed_url(tab) == Some(url.as_str()) {
+                retry.push((tab, url.replacen("https://", "http://", 1)));
+                return false;
+            }
+            if self.browser.is_loading(tab) {
+                *started = true;
+                return true;
+            }
+            !*started && self.browser.tabs().tab(tab).is_ok()
+        });
+        for (tab, url) in retry {
+            info!("https failed for a typed address: trying http");
+            if let Err(e) = self
+                .browser
+                .engine_mut()
+                .execute(Command::Navigate { tab, url })
+            {
+                warn!("http fallback failed: {e}");
+            }
+        }
     }
 
     /// Fill the screen with a page that went fullscreen (a video), while it
@@ -1854,7 +1889,11 @@ impl Shell {
             can_back,
             can_forward,
             blocked: active.map_or(0, |id| self.browser.engine().blocked_count(id)),
-            secure: active.is_some_and(|id| self.browser.engine().is_secure(id)),
+            // An error page (a certificate error, say) is never secure:
+            // Chromium's entry for it can still describe the page before.
+            secure: active.is_some_and(|id| {
+                self.browser.failed_url(id).is_none() && self.browser.engine().is_secure(id)
+            }),
             devtools: active_tab.is_some_and(|t| t.signals.devtools_attached),
             zoom: self
                 .page_active()
@@ -2035,10 +2074,15 @@ impl Shell {
             UiCommand::NewTab => self.shortcut(Shortcut::NewTab)?,
             UiCommand::NewPrivateWindow => self.shortcut(Shortcut::NewPrivateWindow)?,
             UiCommand::Navigate { input } => match (ui::to_url(&input), self.active()) {
-                (Some(url), Some(id)) => self
-                    .browser
-                    .engine_mut()
-                    .execute(Command::Navigate { tab: id, url })?,
+                (Some(url), Some(id)) => {
+                    self.upgraded.remove(&id);
+                    if ui::upgraded(&input, &url) {
+                        self.upgraded.insert(id, (url.clone(), false));
+                    }
+                    self.browser
+                        .engine_mut()
+                        .execute(Command::Navigate { tab: id, url })?
+                }
                 (Some(url), None) => self.open_tab(self.workspace, &url)?,
                 (None, _) => {}
             },
@@ -2380,7 +2424,7 @@ impl Shell {
             }
             (Shortcut::SleepOthers, _) => {
                 let n = self.browser.sleep_hidden_tabs(now);
-                info!(frozen = n, "slept hidden tabs");
+                info!(discarded = n, "slept hidden tabs");
             }
             (Shortcut::CommandBar, _) => self.toggle_palette(),
             (Shortcut::NewPrivateWindow, _) => open_private_window(),
@@ -2905,6 +2949,7 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         body,
         content,
         fullscreen: false,
+        upgraded: HashMap::new(),
         session: config.session.clone().map(|path| SessionFile {
             path,
             last: RefCell::new(String::new()),
@@ -3029,6 +3074,25 @@ wrap_browser_process_handler! {
             create_window(false);
             // Fetch the ad-blocking lists if they are missing or old.
             crate::filter_lists::refresh(false);
+        }
+
+        // Ferro started again while running: Chromium hands the start to
+        // this process. Answering no (the bindings' default) makes it open
+        // a stock Chromium window instead, so bring Ferro forward.
+        fn on_already_running_app_relaunch(&self, _command_line: Option<&mut CommandLine>, _current_directory: Option<&CefString>) -> i32 {
+            let shown = APP.with(|cell| {
+                let Ok(shells) = cell.try_borrow() else { return false };
+                let Some(app) = shells.iter().find(|s| !s.private).or(shells.first()) else { return false };
+                if app.window.is_minimized() != 0 {
+                    app.window.restore();
+                }
+                app.window.activate();
+                true
+            });
+            if !shown {
+                create_window(false);
+            }
+            1
         }
     }
 }
