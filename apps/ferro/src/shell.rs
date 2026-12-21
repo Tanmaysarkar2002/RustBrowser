@@ -3174,7 +3174,7 @@ wrap_window_delegate! {
         // Where the last window was, if that is still on a screen; empty
         // (CEF centres the preferred size) otherwise.
         fn initial_bounds(&self, _window: Option<&mut Window>) -> Rect {
-            settings::get().window.map(placement_rect).filter(|r| on_a_screen(r)).unwrap_or_default()
+            settings::get().window.map(placement_rect).filter(on_a_screen).unwrap_or_default()
         }
 
         fn initial_show_state(&self, _window: Option<&mut Window>) -> ShowState {
