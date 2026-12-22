@@ -57,7 +57,7 @@ administrator):
 
 ```
 winget settings --enable LocalManifestFiles
-winget install --manifest packaging\winget\0.1.2
+winget install --manifest packaging\winget\0.1.3
 ```
 
 ## Submitting by hand
