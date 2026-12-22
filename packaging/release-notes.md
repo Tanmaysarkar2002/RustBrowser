@@ -2,6 +2,20 @@ Ferro is a desktop web browser written in Rust on top of Chromium (CEF). It puts
 
 This is an early release: please break it, and [tell us what went wrong](https://github.com/Tanmaysarkar2002/RustBrowser/issues/new/choose).
 
+## New in 0.1.3
+
+- Google is the default search engine for new installs. You can change it in Settings, and a choice you already made is kept.
+- On Windows, the title bar takes Ferro's light colours instead of turning black in dark mode.
+
+## Fixed in 0.1.3
+
+From the Windows test of 0.1.2:
+- Text typed into a page is kept when a slept tab wakes, even on pages that rebuild their fields after loading (Wikipedia's search box, for one).
+- Typing a site that has no HTTPS (info.cern.ch) now falls back to http://, and an http:// address typed in full loads instead of staying blank.
+- After Ferro reopens maximized, Restore goes back to the window's earlier size.
+- The lock stays put while the next page loads, instead of flashing a warning next to the old address.
+- GitHub's icon shows clearly.
+
 ## Fixed in 0.1.2
 
 From the Windows test of 0.1.1:
