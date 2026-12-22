@@ -617,6 +617,12 @@ pub fn upgraded(input: &str, url: &str) -> bool {
     url.strip_prefix("https://") == Some(input.trim())
 }
 
+/// `a` and `b` are the same address, but for a trailing slash: Chromium
+/// writes `https://host` as `https://host/`.
+pub fn same_address(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
 /// The search results URL for `text`, with the search engine chosen in
 /// Settings (Google by default).
 pub fn search_url(text: &str) -> String {
@@ -764,6 +770,14 @@ mod tests {
     #[test]
     fn address_input() {
         assert!(upgraded(" info.cern.ch ", "https://info.cern.ch"));
+        assert!(same_address(
+            "https://info.cern.ch/",
+            "https://info.cern.ch"
+        ));
+        assert!(!same_address(
+            "https://info.cern.ch/a",
+            "https://info.cern.ch"
+        ));
         assert!(!upgraded("https://a.b", "https://a.b"));
         assert!(!upgraded("cats", "https://duckduckgo.com/?q=cats"));
         assert_eq!(to_url("  "), None);

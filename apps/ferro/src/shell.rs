@@ -1338,7 +1338,11 @@ impl Shell {
     fn http_fallback(&mut self) {
         let mut retry = Vec::new();
         self.upgraded.retain(|&tab, (url, started)| {
-            if self.browser.failed_url(tab) == Some(url.as_str()) {
+            if self
+                .browser
+                .failed_url(tab)
+                .is_some_and(|f| ui::same_address(f, url))
+            {
                 retry.push((tab, url.replacen("https://", "http://", 1)));
                 return false;
             }
@@ -3086,6 +3090,7 @@ wrap_app! {
                 let name = CefString::from("disable-features");
                 let existing = CefString::from(&cmd.switch_value(Some(&name))).to_string();
                 let merged = merge_features(&existing, PRIVACY_DISABLED_FEATURES);
+                let merged = merge_features(&merged, HTTPS_UPGRADE_FEATURES);
                 cmd.append_switch_with_value(Some(&name), Some(&CefString::from(merged.as_str())));
             }
         }
@@ -3122,6 +3127,13 @@ const PRIVACY_SWITCHES: &[&str] = &[
 /// Ferro's encrypted history (ADR 0012); Ferro uses none of its results.
 /// Both spellings of its feature are listed: unknown names are ignored.
 const PRIVACY_DISABLED_FEATURES: &str = "PreconnectToSearch,NetworkTimeServiceQuerying,AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,AimServerRequestOnIdentityChangeEnabled,SegmentationPlatform,SegmentationPlatformFeature,SegmentationPlatformUkmEngine";
+
+/// Chromium's own upgrade of http:// addresses to https://. Ferro sends
+/// typed hosts to https itself and falls back to http when that fails
+/// (`Shell::http_fallback`); Chromium's upgrade then sent the fallback back
+/// to https, and an http:// address typed in full stayed blank (0.1.2 QA,
+/// info.cern.ch). Unknown names are ignored.
+const HTTPS_UPGRADE_FEATURES: &str = "HttpsUpgrades,HttpsFirstBalancedMode,HttpsFirstBalancedModeAutoEnable,HttpsFirstModeV2ForTypicallySecureUsers,HttpsFirstModeIncognito";
 
 /// Comma-separated feature lists `a` and `b` joined, without repeats.
 fn merge_features(a: &str, b: &str) -> String {
