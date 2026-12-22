@@ -618,7 +618,7 @@ pub fn upgraded(input: &str, url: &str) -> bool {
 }
 
 /// The search results URL for `text`, with the search engine chosen in
-/// Settings (DuckDuckGo by default).
+/// Settings (Google by default).
 pub fn search_url(text: &str) -> String {
     let prefix = crate::settings::get().search_engine.prefix();
     format!("{prefix}{}", query_encode(text.trim()))
@@ -782,11 +782,11 @@ mod tests {
         );
         assert_eq!(
             to_url("borrow checker & lifetimes").as_deref(),
-            Some("https://duckduckgo.com/?q=borrow+checker+%26+lifetimes")
+            Some("https://www.google.com/search?q=borrow+checker+%26+lifetimes")
         );
         assert_eq!(
             to_url("javascript:alert(1)").as_deref(),
-            Some("https://duckduckgo.com/?q=javascript%3Aalert%281%29")
+            Some("https://www.google.com/search?q=javascript%3Aalert%281%29")
         );
     }
 
@@ -954,8 +954,8 @@ mod tests {
         assert_eq!(
             engines[0],
             UiChoice {
-                id: "duckduckgo".into(),
-                name: "DuckDuckGo"
+                id: "google".into(),
+                name: "Google"
             }
         );
         let sleep = UiChoice::list(&SleepAfter::ALL, SleepAfter::name);

@@ -479,7 +479,7 @@ pub fn results(query: &str, ctx: &Context) -> Vec<Item> {
         id: "search".into(),
         kind: "search",
         title: format!("Search for “{q}”"),
-        detail: "DuckDuckGo".into(),
+        detail: crate::settings::get().search_engine.name().into(),
         hint: "New tab".into(),
         host: String::new(),
         icon: "search",
@@ -667,7 +667,7 @@ mod tests {
         assert_eq!(
             resolve("search", "rust ownership", &c),
             Some(Action::Open(
-                "https://duckduckgo.com/?q=rust+ownership".into()
+                "https://www.google.com/search?q=rust+ownership".into()
             ))
         );
     }

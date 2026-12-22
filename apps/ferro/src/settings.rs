@@ -17,9 +17,9 @@ use tracing::warn;
 #[serde(rename_all = "snake_case")]
 pub enum SearchEngine {
     #[default]
+    Google,
     #[serde(rename = "duckduckgo")]
     DuckDuckGo,
-    Google,
     Bing,
     Brave,
     Startpage,
@@ -28,8 +28,8 @@ pub enum SearchEngine {
 
 impl SearchEngine {
     pub const ALL: [SearchEngine; 6] = [
-        Self::DuckDuckGo,
         Self::Google,
+        Self::DuckDuckGo,
         Self::Bing,
         Self::Brave,
         Self::Startpage,
@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn defaults_match_what_ferro_did_before_settings() {
         let s = Settings::default();
-        assert_eq!(s.search_engine.prefix(), "https://duckduckgo.com/?q=");
+        assert_eq!(s.search_engine.prefix(), "https://www.google.com/search?q=");
         let policy = s.sleep_after.apply(&Policy::default());
         assert_eq!(policy, Policy::default());
     }
@@ -254,7 +254,7 @@ mod tests {
         std::fs::write(&path, r#"{"ask_where_to_save":true}"#).unwrap();
         let s = Settings::load(&path);
         assert!(s.ask_where_to_save);
-        assert_eq!(s.search_engine, SearchEngine::DuckDuckGo);
+        assert_eq!(s.search_engine, SearchEngine::Google);
         assert!(s.ad_blocking, "ad blocking is on unless turned off");
 
         init(Some(path.clone()));
