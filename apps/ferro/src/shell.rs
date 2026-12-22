@@ -515,7 +515,7 @@ fn read_config(cmd_line: &CommandLine) -> Config {
             .map(|dir| dir.join("settings.json")),
     );
     CefEngine::set_ask_where_to_save(prefs.ask_where_to_save);
-    CefEngine::set_window_decorator(crate::brand::set_window_icons);
+    CefEngine::set_window_decorator(crate::brand::decorate);
     // Scenarios measure with the lists they are given, never fetched ones.
     crate::filter_lists::init(
         session
@@ -3061,6 +3061,8 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
     APP.with(|a| a.borrow_mut().push(app));
 
     window.show();
+    // Again once shown: the native window may only exist from here.
+    crate::brand::style_title_bar(&window, private);
     schedule_tick();
 }
 
@@ -3183,6 +3185,7 @@ wrap_window_delegate! {
         fn on_window_created(&self, window: Option<&mut Window>) {
             if let Some(window) = window {
                 crate::brand::set_window_icons(window);
+                crate::brand::style_title_bar(window, self.private);
                 build_window(window.clone(), self.key, self.private);
             }
         }
