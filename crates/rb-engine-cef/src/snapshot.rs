@@ -359,6 +359,22 @@ const RESTORE_JS: &str = r#"(snap) => {
     if (before && before !== document.body && before.focus) before.focus({ preventScroll: true });
     else if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
   };
+  // Fields put back, to put back again if the page's own scripts rebuild
+  // or reset them while starting up (Wikipedia's search box does). Only
+  // until the user acts: their own edits are never overwritten.
+  const done = [];
+  let userActed = false;
+  const acted = (e) => { if (e.isTrusted) userActed = true; };
+  for (const t of ['keydown', 'mousedown', 'input', 'paste']) addEventListener(t, acted, true);
+  const lost = (f) => {
+    const doc = docFor(f.frame);
+    let el = null;
+    try { el = doc && doc.querySelector(f.path); } catch (e) { return false; }
+    if (!el || el.localName !== f.tag || (el.type || '').toLowerCase() !== f.type) return false;
+    if (f.checked !== undefined) return el.checked !== f.checked && el.checked === el.defaultChecked;
+    if (f.value !== undefined && f.selected === undefined) return el.value !== f.value && el.value === el.defaultValue;
+    return false;
+  };
   const apply = (fields) => fields.filter((f) => {
     const doc = docFor(f.frame);
     if (!doc) return true;
@@ -376,18 +392,24 @@ const RESTORE_JS: &str = r#"(snap) => {
     else set(el, 'value', f.value);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+    if (!done.includes(f)) done.push(f);
     return false;
   });
   let left = apply(snap.fields);
   window.scrollTo(snap.scrollX, snap.scrollY);
+  // Every half second for 10 s: fields that were not there yet, and
+  // fields the page emptied again.
   let tries = 0;
   const retry = () => {
-    if (!left.length || ++tries > 5) return;
-    left = apply(left);
-    if (tries === 1) window.scrollTo(snap.scrollX, snap.scrollY);
-    setTimeout(retry, 1000);
+    if (userActed || ++tries > 20) {
+      for (const t of ['keydown', 'mousedown', 'input', 'paste']) removeEventListener(t, acted, true);
+      return;
+    }
+    left = apply(left.concat(done.filter(lost)));
+    if (tries === 2) window.scrollTo(snap.scrollX, snap.scrollY);
+    setTimeout(retry, 500);
   };
-  setTimeout(retry, 1000);
+  setTimeout(retry, 500);
 }"#;
 
 #[cfg(test)]
