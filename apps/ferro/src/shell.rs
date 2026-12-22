@@ -647,7 +647,7 @@ impl Shell {
     /// Keep where this window is for the next one (not a private window's).
     fn remember_placement(&self) {
         if !self.private {
-            remember_placement(&self.window);
+            remember_placement(self.key, &self.window);
         }
     }
 
@@ -2667,6 +2667,11 @@ fn on_a_screen(r: &Rect) -> bool {
         return false;
     };
     let area = display.work_area();
+    // A "normal" size as big as the screen is a maximized size saved as
+    // one (0.1.2 did): Restore would then look maximized.
+    if r.width >= area.width && r.height >= area.height {
+        return false;
+    }
     let overlap = |a0: i32, a1: i32, b0: i32, b1: i32| a0.max(b0) + 100 <= a1.min(b1);
     r.width >= 400
         && r.height >= 300
@@ -2674,22 +2679,45 @@ fn on_a_screen(r: &Rect) -> bool {
         && overlap(r.y, r.y + r.height, area.y, area.y + area.height)
 }
 
-/// Remember where `window` is, for the next window: its size unless
-/// maximized (then the size it had before is kept), and whether it is.
-fn remember_placement(window: &Window) {
+thread_local! {
+    /// Each window's last bounds while neither maximized, minimized nor
+    /// fullscreen: where Restore takes it back to.
+    static NORMAL_BOUNDS: RefCell<HashMap<WindowKey, Rect>> = RefCell::default();
+}
+
+/// Note `window`'s bounds if they are its normal (restored) ones.
+fn note_normal_bounds(key: WindowKey, window: &Window) {
+    if window.is_maximized() == 0 && window.is_minimized() == 0 && window.is_fullscreen() == 0 {
+        NORMAL_BOUNDS.with(|n| n.borrow_mut().insert(key, window.bounds()));
+    }
+}
+
+/// Remember where `window` is, for the next window: its normal size and
+/// place (the one Restore goes back to), and whether it is maximized.
+fn remember_placement(key: WindowKey, window: &Window) {
     if window.is_minimized() != 0 || window.is_fullscreen() != 0 {
         return;
     }
+    note_normal_bounds(key, window);
     let maximized = window.is_maximized() != 0;
-    let b = window.bounds();
+    let normal = NORMAL_BOUNDS.with(|n| n.borrow_mut().remove(&key));
     settings::update(|s| {
-        let p = match (maximized, s.window) {
-            (true, Some(old)) => settings::WindowPlacement { maximized, ..old },
-            _ => settings::WindowPlacement {
+        let p = match (normal, s.window) {
+            (Some(b), _) => settings::WindowPlacement {
                 x: b.x,
                 y: b.y,
                 width: b.width,
                 height: b.height,
+                maximized,
+            },
+            (None, Some(old)) => settings::WindowPlacement { maximized, ..old },
+            // Maximized all along: no normal size known, so the next
+            // window gets the default one (see `on_a_screen`).
+            (None, None) => settings::WindowPlacement {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
                 maximized,
             },
         };
@@ -3206,6 +3234,12 @@ wrap_window_delegate! {
         // (CEF centres the preferred size) otherwise.
         fn initial_bounds(&self, _window: Option<&mut Window>) -> Rect {
             settings::get().window.map(placement_rect).filter(on_a_screen).unwrap_or_default()
+        }
+
+        fn on_window_bounds_changed(&self, window: Option<&mut Window>, _new_bounds: Option<&Rect>) {
+            if let Some(window) = window {
+                note_normal_bounds(self.key, window);
+            }
         }
 
         fn initial_show_state(&self, _window: Option<&mut Window>) -> ShowState {
