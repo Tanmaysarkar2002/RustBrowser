@@ -196,6 +196,8 @@ struct Shell {
     /// Typed hosts sent to https by Ferro, by tab: the https address, and
     /// whether its load has started. If it fails, Ferro tries http.
     upgraded: HashMap<TabId, (String, bool)>,
+    /// The last answer of `is_secure` for each tab.
+    secure_seen: RefCell<HashMap<TabId, bool>>,
 }
 
 /// A UI page in a window overlay over the tab content, hidden until
@@ -1848,6 +1850,27 @@ impl Shell {
         self.downloads.save_if_dirty();
     }
 
+    /// Whether the tab's page came over a secure connection. An error page
+    /// (a certificate error, say) is never secure: Chromium's entry for it
+    /// can still describe the page before. While a page loads, Chromium's
+    /// entry is the one being loaded, not yet secure, while the address
+    /// bar still shows the page before: the answer for that page is kept.
+    fn is_secure(&self, tab: TabId) -> bool {
+        let mut seen = self.secure_seen.borrow_mut();
+        if self.browser.failed_url(tab).is_some() {
+            seen.insert(tab, false);
+            return false;
+        }
+        if self.browser.is_loading(tab) {
+            if let Some(&known) = seen.get(&tab) {
+                return known;
+            }
+        }
+        let secure = self.browser.engine().is_secure(tab);
+        seen.insert(tab, secure);
+        secure
+    }
+
     fn ui_state(&self, live: &[rb_engine_cef::Download]) -> UiState {
         let tabs = self.browser.tabs();
         let active = self.active();
@@ -1916,11 +1939,7 @@ impl Shell {
             can_back,
             can_forward,
             blocked: active.map_or(0, |id| self.browser.engine().blocked_count(id)),
-            // An error page (a certificate error, say) is never secure:
-            // Chromium's entry for it can still describe the page before.
-            secure: active.is_some_and(|id| {
-                self.browser.failed_url(id).is_none() && self.browser.engine().is_secure(id)
-            }),
+            secure: active.is_some_and(|id| self.is_secure(id)),
             devtools: active_tab.is_some_and(|t| t.signals.devtools_attached),
             zoom: self
                 .page_active()
@@ -3050,6 +3069,7 @@ fn build_window(window: Window, key: WindowKey, private: bool) {
         content,
         fullscreen: false,
         upgraded: HashMap::new(),
+        secure_seen: RefCell::default(),
         session: config.session.clone().map(|path| SessionFile {
             path,
             last: RefCell::new(String::new()),
